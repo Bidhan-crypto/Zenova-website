@@ -1,0 +1,114 @@
+[
+  {
+    "name": "health endpoint",
+    "pass": true
+  },
+  {
+    "name": "external metadata cache populated",
+    "pass": true
+  },
+  {
+    "name": "admin login",
+    "pass": true
+  },
+  {
+    "name": "local search finds existing anime",
+    "pass": true
+  },
+  {
+    "name": "available anime detail resolves",
+    "pass": true
+  },
+  {
+    "name": "available anime detail has episodes",
+    "pass": true
+  },
+  {
+    "name": "video episodes for available local anime",
+    "pass": true
+  },
+  {
+    "name": "search finds not-available anime",
+    "pass": true
+  },
+  {
+    "name": "not-available anime is UNAVAILABLE",
+    "pass": true
+  },
+  {
+    "name": "not-available anime has no seasons/episodes",
+    "pass": true
+  },
+  {
+    "name": "AVAILABLE without episodes rejected (409)",
+    "pass": true
+  },
+  {
+    "name": "COMING_SOON allowed",
+    "pass": true
+  },
+  {
+    "name": "external search returns results",
+    "pass": true
+  },
+  {
+    "name": "external result has identifier and poster",
+    "pass": true
+  },
+  {
+    "name": "external detail resolves",
+    "pass": true
+  },
+  {
+    "name": "external detail is COMING_SOON without episodes",
+    "pass": true
+  },
+  {
+    "name": "external detail has poster/banner",
+    "pass": true
+  },
+  {
+    "name": "admin discovered list",
+    "pass": true
+  },
+  {
+    "name": "import external anime",
+    "pass": true
+  },
+  {
+    "name": "imported anime has provider link",
+    "pass": false
+  },
+  {
+    "name": "imported anime exists in local DB",
+    "pass": true
+  },
+  {
+    "name": "verified episode added",
+    "pass": true
+  },
+  {
+    "name": "set AVAILABLE after adding episode",
+    "pass": true
+  },
+  {
+    "name": "imported anime detail is AVAILABLE",
+    "pass": true
+  },
+  {
+    "name": "imported anime detail has the added episode",
+    "pass": true
+  },
+  {
+    "name": "video episodes for AVAILABLE imported anime",
+    "pass": true
+  },
+  {
+    "name": "not-available anime has no playable episodes endpoint",
+    "pass": true
+  },
+  {
+    "name": "external (not imported) anime has no playable episodes endpoint",
+    "pass": true
+  }
+]

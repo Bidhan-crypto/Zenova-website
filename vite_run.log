@@ -1,0 +1,25 @@
+
+> client@1.0.0 dev
+> vite
+
+[2m9:03:03 PM[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m Re-optimizing dependencies because vite config has changed
+
+  [32m[1mVITE[22m v8.4.2[39m  [2mready in [0m[1m12523[22m[2m[0m ms[22m
+
+  [32m➜[39m  [1mLocal[22m:   [36mhttp://localhost:[1m3000[22m/[39m
+[2m  [32m➜[39m  [1mNetwork[22m[2m: use [22m[1m--host[22m[2m to expose[22m
+[2m[32m  ➜[39m[22m[2m  press [22m[1mh + enter[22m[2m to show help[22m
+[2m9:03:08 PM[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [optimizer] scanning dependencies...
+[2m9:03:12 PM[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [optimizer] bundling dependencies...
+[2m9:11:49 PM[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/pages/AnimeDetail.jsx[22m
+[2m9:15:47 PM[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/pages/AnimeDetail.jsx[22m
+[2m9:20:33 PM[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/components/player/AnimePlayer.jsx[22m
+[2m9:32:49 PM[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/pages/AnimeDetail.jsx[22m
+[2m9:33:07 PM[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/pages/AnimeDetail.jsx[22m
+[2m9:40:05 PM[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/pages/AnimeDetail.jsx[22m
+[2m9:40:50 PM[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/pages/AnimeDetail.jsx[22m
+[2m9:59:11 PM[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/context/AuthContext.jsx, /src/pages/auth/Register.jsx, /src/pages/auth/Login.jsx, /src/pages/HomePage.jsx, /src/components/navbar/Navbar.jsx, /src/pages/WatchPage.jsx, /src/pages/AnimeDetail.jsx, /src/pages/GenresPage.jsx, /src/pages/SearchPage.jsx[22m
+[2m9:59:41 PM[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/context/AuthContext.jsx, /src/pages/auth/Register.jsx, /src/pages/auth/Login.jsx, /src/pages/HomePage.jsx, /src/components/navbar/Navbar.jsx, /src/pages/WatchPage.jsx, /src/pages/AnimeDetail.jsx, /src/pages/GenresPage.jsx, /src/pages/SearchPage.jsx[22m
+[2m10:00:54 PM[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/pages/HomePage.jsx[22m
+[2m10:02:04 PM[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/pages/HomePage.jsx[22m
+[2m10:23:17 PM[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/pages/AnimeDetail.jsx[22m

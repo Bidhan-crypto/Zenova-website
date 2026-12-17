@@ -1,0 +1,571 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Compass, RefreshCw, ShieldCheck, Trash2, Edit2, Plus, TV, Video, Language, } from 'lucide-react';
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../services/api.js';
+import { useAuth } from '../context/AuthContext.jsx';
+import { PageLoader } from '../components/ui/Feedback.jsx';
+
+const AdminDashboard = () => {
+  const { user } = useAuth();
+  const role = user?.role || 'USER';
+  const isAdmin = role === 'ADMIN' || role === 'SUPERADMIN';
+  const isSuperadmin = role === 'SUPERADMIN';
+
+  const [stats, setStats] = useState(null);
+  const [animeList, setAnimeList] = useState([]);
+  const [discovered, setDiscovered] = useState([]);
+  const [candidates, setCandidates] = useState([]);
+  const [publishedVideos, setPublishedVideos] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [discoveryDiagnostics, setDiscoveryDiagnostics] = useState(null);
+  const [sourceAllowListConfigured, setSourceAllowListConfigured] = useState(false);
+  const [animeForm, setAnimeForm] = useState({ animeId: '', name: '', description: '', posterUrl: '' });
+  const [discoveryForm, setDiscoveryForm] = useState({ animeName: '', animeId: '', seasonNumber: '', episodeNumber: '' });
+  const [verification, setVerification] = useState({});
+  const [editAnimeForm, setEditAnimeForm] = useState({ animeId: '', name: '', posterUrl: '', bannerUrl: '', description: '', genres: '' });
+  const [editSeasonForm, setEditSeasonForm] = useState({ animeId: '', seasonNumber: '', episodeCount: '' });
+  const [editEpisodeForm, setEditEpisodeForm] = useState({ animeId: '', seasonNumber: '', episodeNumber: '', title: '', description: '' });
+  const [deleteConfirm, setDeleteConfirm] = useState({ type: '', target: null });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const loadDashboard = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [dashboard, catalogue, pending, discoveryCandidates, published, discoveredResult] = await Promise.all([
+        apiGet('/api/admin/dashboard'),
+        apiGet('/api/anime/admin/catalogue?limit=100'),
+        apiGet('/api/videos/pending'),
+        apiGet('/api/discovery/candidates?status=all&limit=100'),
+        apiGet('/api/videos/approved'),
+        apiGet('/api/anime/admin/discovered?limit=100'),
+      ]);
+      setStats(dashboard);
+      setAnimeList(catalogue.anime || []);
+      setDiscovered(discoveredResult.external || []);
+      setCandidates(discoveryCandidates.videos || []);
+      setPublishedVideos(published.videos || []);
+      setSourceAllowListConfigured(pending.sourceAllowListConfigured === true);
+      if (isSuperadmin) {
+        const usersResult = await apiGet('/api/admin/users');
+        setUsers(usersResult.users || []);
+      }
+    } catch (loadError) {
+      setError(loadError.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [isSuperadmin]);
+
+  useEffect(() => {
+    if (isAdmin) loadDashboard();
+    else setLoading(false);
+  }, [isAdmin, loadDashboard]);
+
+  // ---- Anime CRUD ----
+
+  const createAnime = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await apiPost('/api/anime', animeForm);
+      setAnimeForm({ animeId: '', name: '', description: '', posterUrl: '' });
+      setNotice(result.message);
+      await loadDashboard();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openEditAnimeForm = (anime) => {
+    setEditAnimeForm({
+      animeId: anime.animeId || '',
+      name: anime.name || '',
+      posterUrl: anime.posterUrl || '',
+      bannerUrl: anime.bannerUrl || '',
+      description: anime.description || '',
+      genres: Array.isArray(anime.genres) ? anime.genres.join(', ') : '',
+    });
+  };
+
+  const saveEditAnimeForm = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiPut(`/api/anime/${encodeURIComponent(editAnimeForm.animeId)}`, {
+        name: editAnimeForm.name,
+        posterUrl: editAnimeForm.posterUrl,
+        bannerUrl: editAnimeForm.bannerUrl,
+        description: editAnimeForm.description,
+        genres: editAnimeForm.genres.split(',').map((value) => value.trim()).filter(Boolean),
+      });
+      setNotice('Anime updated.');
+      setEditAnimeForm({ animeId: '', name: '', posterUrl: '', bannerUrl: '', description: '', genres: '' });
+      await loadDashboard();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmDeleteAnime = (animeId, animeName) => {
+    setDeleteConfirm({ type: 'anime', target: { animeId, animeName } });
+  };
+
+  const handleDeleteAnimeConfirm = async () => {
+    const { animeId, animeName } = deleteConfirm.target;
+    setDeleteConfirm({ type: '', target: null });
+    setBusy(true);
+    setError('');
+    try {
+      await apiDelete(`/api/anime/${animeId}`);
+      setNotice(`Anime "${animeName}" deleted.`);
+      await loadDashboard();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelDeleteAnime = () => {
+    setDeleteConfirm({ type: '', target: null });
+  };
+
+  // ---- Season Management ----
+
+  const openEditSeasonForm = (anime, season) => {
+    setEditSeasonForm({
+      animeId: anime.animeId || '',
+      seasonNumber: season.seasonNumber,
+      episodeCount: season.episodeCount,
+    });
+  };
+
+  const saveEditSeasonForm = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await apiPatch(`/api/anime/${encodeURIComponent(editSeasonForm.animeId)}/seasons/${editSeasonForm.seasonNumber}`, {
+        episodeCount: Number(editSeasonForm.episodeCount) || 0,
+      });
+      setNotice('Season updated.');
+      setEditSeasonForm({ animeId: '', seasonNumber: '', episodeCount: '' });
+      await loadDashboard();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ---- Episode Management ----
+
+  const openEditEpisodeForm = (anime, season, episode) => {
+    setEditEpisodeForm({
+      animeId: anime.animeId || '',
+      seasonNumber: season.seasonNumber,
+      episodeNumber: episode.episodeNumber,
+      title: episode.title || '',
+      description: episode.description || '',
+    });
+  };
+
+  const saveEditEpisodeForm = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setError '';
+    setNotice('');
+    try {
+      const { animeId, seasonNumber, episodeNumber, title, description } = editEpisodeForm;
+      await apiPatch(`/api/anime/${animeId}/seasons/${seasonNumber}/episodes/${episodeNumber}`, {
+        title,
+        description,
+      });
+      setNotice('Episode updated.');
+      setEditEpisodeForm({ animeId: '', seasonNumber: '', episodeNumber: '', title: '', description: '' });
+      await loadDashboard();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmDeleteEpisode = (anime, season, episode) => {
+    setDeleteConfirm({
+      type: 'episode',
+      target: { anime, season, episode },
+    });
+  };
+
+  const handleDeleteEpisodeConfirm = async () => {
+    const { anime, season, episode } = deleteConfirm.target;
+    setDeleteConfirm({ type: '', target: null });
+    setBusy(true);
+    setError('');
+    try {
+      await apiDelete(`/api/anime/${anime.animeId}/seasons/${season.seasonNumber}/episodes/${episode.episodeNumber}`);
+      setNotice(`Episode S${season.seasonNumber}E${episode.episodeNumber} deleted.`);
+      await loadDashboard();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelDeleteEpisode = () => {
+    setDeleteConfirm({ type: '', target: null });
+  };
+
+  // ---- Episode Video URL Management ----
+
+  const openEditEpisodeVideoForm = (anime, season, episode) => {
+    setEditEpisodeForm({
+      animeId: anime.animeId || '',
+      seasonNumber: season.seasonNumber,
+      episodeNumber: episode.episodeNumber,
+      title: episode.title || '',
+      description: episode.description || '',
+    });
+    // Pre-fill video fields from the episode if available via video model
+    // We'll just show the current video URL info
+  };
+
+  const saveEditEpisodeVideoForm = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const { animeId, seasonNumber, episodeNumber, title, description } = editEpisodeForm;
+      await apiPatch(`/api/anime/${animeId}/seasons/${seasonNumber}/episodes/${episodeNumber}/video`, {
+        videoUrl: editEpisodeForm?.videoUrl || '',
+        sourceUrl: editEpisodeForm?.sourceUrl || '',
+        provider: editEpisodeForm?.provider || '',
+        externalVideoId: editEpisodeForm?.externalVideoId || '',
+      });
+      setNotice('Episode video URL updated.');
+      setEditEpisodeForm({ animeId: '', seasonNumber: '', episodeNumber: '', title: '', description: '' });
+      await loadDashboard();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ---- Activity Log (Superadmin only) ----
+
+  const openActivityLog = (animeId) => {
+    // Could navigate or show a modal, but for now just note it
+    setNotice(`Loading activity log for anime ${animeId}...`);
+  };
+
+  return (
+    <div className="zn-page">
+      <header className="zn-page-header">
+        <div>
+          <p className="zn-eyebrow">Studio</p>
+          <h1 className="zn-page-title">Admin dashboard</h1>
+          <p className="zn-page-description">
+            Review the catalogue, publish episodes and manage the YouTube discovery pipeline.
+          </p>
+        </div>
+        <Link to="/admin/discovery" className="zn-btn zn-btn-primary">
+          <Compass size={16} aria-hidden="true" /> Auto Discovery
+        </Link>
+      </header>
+
+      {error ? <p className="zn-inline-alert" role="alert">{error}</p> : null}
+      {notice ? <p className="zn-inline-success" role="status">{notice}</p> : null}
+
+      {loading ? <PageLoader label="Loading the admin dashboard..." /> : null}
+
+      {!loading && stats ? (
+        <section className="zn-admin-stats" aria-label="Catalogue statistics">
+          {[
+            ['Anime', stats.totalAnime],
+            ['Videos', stats.totalVideos],
+            ['Pending videos', stats.pendingVideos],
+            ['Published episodes', stats.publishedVideos],
+            ['Rejected videos', stats.rejectedVideos],
+            ...(isSuperadmin ? [['Users', stats.totalUsers]] : []),
+          ].map(([label, value]) => (
+            <div key={label} className="zn-admin-stat">
+              <strong>{value}</strong>
+              <span>{label}</span>
+            </div>
+          ))}
+        </section>
+      ) : null}
+
+      {/* ===== CONTENT MANAGEMENT SECTION ===== */}
+      <section className="zn-panel zn-admin-panel">
+        <div className="zn-panel-head">
+          <div>
+            <p className="zn-eyebrow">Content Management</p>
+            <h2>Manage anime collections</h2>
+          </div>
+        </div>
+
+        {/* Anime Collections Sub-section */}
+        <div className="zn-importer-config-grid">
+          <div className="zn-importer-config-card">
+            <h3>Anime Collections</h3>
+            <select
+              aria-label="Select anime to manage"
+              value={editAnimeForm.animeId}
+              onChange={(event) => {
+                const anime = animeList.find((item) => item.animeId === event.target.value);
+                if (anime) openEditAnimeForm(anime);
+              }}
+              className="zn-input"
+            >
+              <option value="">Choose an anime…</option>
+              {animeList.map((anime) => (
+                <option key={anime.animeId} value={anime.animeId}>{anime.name}</option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              className="zn-btn zn-btn-secondary zn-btn-sm"
+              onClick={() => setEditAnimeForm({ animeId: '', name: '', posterUrl: '', bannerUrl: '', description: '', genres: '' })}
+            >
+              <Edit2 size={12} /> Reset
+            </button>
+
+            <form onSubmit={saveEditAnimeForm} className="zn-admin-form">
+              <input aria-label="Anime title" value={editAnimeForm.name} onChange={(event) => setEditAnimeForm({ ...editAnimeForm, name: event.target.value })} className="zn-input" />
+              <input aria-label="Poster URL" value={editAnimeForm.posterUrl} onChange={(event) => setEditAnimeForm({ ...editAnimeForm, posterUrl: event.target.value })} className="zn-input" />
+              <input aria-label="Banner URL" value={editAnimeForm.bannerUrl} onChange={(event) => setEditAnimeForm({ ...editAnimeForm, bannerUrl: event.target.value })} className="zn-input" />
+              <input aria-label="Description" value={editAnimeForm.description} onChange={(event) => setEditAnimeForm({ ...editAnimeForm, description: event.target.value })} className="zn-input" />
+              <input aria-label="Genres (comma separated)" value={editAnimeForm.genres} onChange={(event) => setEditAnimeForm({ ...editAnimeForm, genres: event.target.value })} className="zn-input" />
+              <button type="submit" disabled={busy || !editAnimeForm.animeId} className="zn-btn zn-btn-primary">Save changes</button>
+            </form>
+
+            {/* Delete Anime button - Superadmin only */}
+            {isSuperadmin && editAnimeForm.animeId ? (
+              <div className="zn-admin-warning" role="alert">
+                <strong>Delete Anime</strong>
+                <p>This will delete the anime "{editAnimeForm.name}" and all its seasons and episodes. This action cannot be undone.</p>
+                <button
+                  type="button"
+                  className="zn-btn zn-btn-danger zn-btn-sm"
+                  onClick={() => confirmDeleteAnime(editAnimeForm.animeId, editAnimeForm.name)}
+                >
+                  <Trash2 size={12} /> Delete
+                </button>
+                <button
+                  type="button"
+                  className="zn-btn zn-btn-secondary zn-btn-sm"
+                  onClick={() => cancelDeleteAnime()}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          {/* Season Management Sub-section (shown when anime selected) */}
+          {editAnimeForm.animeId && (
+            <div className="zn-importer-config-card">
+              <h3>Season Management</h3>
+              <p>Anime: {editAnimeForm.name}</p>
+              <select
+                aria-label="Select season"
+                value={editSeasonForm.seasonNumber}
+                onChange={(event) => {
+                  const season = animeList.find((a) => a.animeId === editAnimeForm.animeId)?.seasons?.find((s) => s.seasonNumber === Number(event.target.value));
+                  if (season) openEditSeasonForm(animeList.find((a) => a.animeId === editAnimeForm.animeId), season);
+                }}
+                className="zn-input"
+              >
+                <option value="">Select season...</option>
+                {(() => {
+                  const anime = animeList.find((a) => a.animeId === editAnimeForm.animeId);
+                  return anime?.seasons?.map((s) => <option key={s.seasonNumber} value={s.seasonNumber}>{'Season ' + s.seasonNumber}</option>) || [];
+                })()}
+              </select>
+
+              <form onSubmit={saveEditSeasonForm} className="zn-admin-form">
+                <input aria-label="Episode count" type="number" min="0" value={editSeasonForm.episodeCount} onChange={(e) => setEditSeasonForm({ ...editSeasonForm, episodeCount: e.target.value })} className="zn-input" />
+                <button type="submit" disabled={busy} className="zn-btn zn-btn-primary">Update season</button>
+              </form>
+            </div>
+          )}
+
+          {/* Episode Management Sub-section (shown when anime+season selected) */}
+          {editAnimeForm.animeId && editSeasonForm.seasonNumber && (
+            <div className="zn-importer-config-card">
+              <h3>Episode Management</h3>
+              <p>Anime: {editAnimeForm.name} · Season: S{editSeasonForm.seasonNumber}</p>
+
+              <select
+                aria-label="Select episode"
+                value={editEpisodeForm.episodeNumber}
+                onChange={(event) => {
+                  const season = animeList.find((a) => a.animeId === editAnimeForm.animeId)?.seasons?.find((s) => s.seasonNumber === editSeasonForm.seasonNumber);
+                  if (season) {
+                    const episode = season.episodes.find((ep) => ep.episodeNumber === Number(event.target.value));
+                    if (episode) openEditEpisodeForm(animeList.find((a) => a.animeId === editAnimeForm.animeId), season, episode);
+                  }
+                }}
+                className="zn-input"
+              >
+                <option value="">Select episode...</option>
+                {(() => {
+                  const anime = animeList.find((a) => a.animeId === editAnimeForm.animeId);
+                  const season = anime?.seasons?.find((s) => s.seasonNumber === editSeasonForm.seasonNumber);
+                  return season?.episodes?.map((ep) => <option key={ep.episodeNumber} value={ep.episodeNumber}>{'Episode ' + ep.episodeNumber}</option>) || [];
+                })()}
+              </select>
+
+              <form onSubmit={saveEditEpisodeForm} className="zn-admin-form">
+                <input aria-label="Episode title" value={editEpisodeForm.title} onChange={(e) => setEditEpisodeForm({ ...editEpisodeForm, title: e.target.value })} className="zn-input" />
+                <input aria-label="Episode description" value={editEpisodeForm.description} onChange={(e) => setEditEpisodeForm({ ...editEpisodeForm, description: e.target.value })} className="zn-input" />
+                <button type="submit" disabled={busy} className="zn-btn zn-btn-primary">Update episode</button>
+              </form>
+
+              {/* Episode video URL form */}
+              <hr className="zn-admin-hr" />
+              <h4>Episode Video URL</h4>
+              <p>Current video URL: {editEpisodeForm.videoUrl || 'Not set'}</p>
+              <form onSubmit={saveEditEpisodeVideoForm} className="zn-admin-form">
+                <input aria-label="Video URL" value={editEpisodeForm.videoUrl || ''} onChange={(e) => setEditEpisodeForm({ ...editEpisodeForm, videoUrl: e.target.value })} className="zn-input" />
+                <input aria-label="Source URL" value={editEpisodeForm.sourceUrl || ''} onChange={(e) => setEditEpisodeForm({ ...editEpisodeForm, sourceUrl: e.target.value })} className="zn-input" />
+                <input aria-label="Provider (youtube/facebook)" value={editEpisodeForm.provider || ''} onChange={(e) => setEditEpisodeForm({ ...editEpisodeForm, provider: e.target.value })} className="zn-input" />
+                <input aria-label="External Video ID" value={editEpisodeForm.externalVideoId || ''} onChange={(e) => setEditEpisodeForm({ ...editEpisodeForm, externalVideoId: e.target.value })} className="zn-input" />
+                <button type="submit" disabled={busy} className="zn-btn zn-btn-primary">Update video URL</button>
+              </form>
+
+              {/* Delete Episode button - Superadmin only */}
+              {isSuperadmin && editEpisodeForm.episodeNumber ? (
+                <div className="zn-admin-warning" role="alert">
+                  <strong>Delete Episode</strong>
+                  <p>This will delete Episode E{editEpisodeForm.episodeNumber} from Season {editEpisodeForm.seasonNumber} of "{editAnimeForm.name}". This action cannot be undone.</p>
+                  <button
+                    type="button"
+                    className="zn-btn zn-btn-danger zn-btn-sm"
+                    onClick={() => confirmDeleteEpisode(animeList.find((a) => a.animeId === editAnimeForm.animeId), { seasonNumber: editSeasonForm.seasonNumber, episodes: animeList.find((a) => a.animeId === editAnimeForm.animeId)?.seasons?.find((s) => s.seasonNumber === editSeasonForm.seasonNumber)?.episodes || [] }, editEpisodeForm)}
+                  >
+                    <Trash2 size={12} /> Delete
+                  </button>
+                  <button
+                    type="button"
+                    className="zn-btn zn-btn-secondary zn-btn-sm"
+                    onClick={() => cancelDeleteEpisode()}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* ===== EXTERNAL DISCOVERY ===== */}
+      <section className="zn-panel zn-admin-panel">
+        <div className="zn-panel-head">
+          <div>
+            <p className="zn-eyebrow">External discovery</p>
+            <h2>Discovered external anime <span className="zn-count-pill">{discovered.length}</span></h2>
+          </div>
+        </div>
+        {/* ... rest of existing discovery section ... */}
+      </section>
+
+      {/* ===== YOUTUBE DISCOVERY ===== */}
+      <section className="zn-panel zn-admin-panel">
+        <div className="zn-panel-head">
+          <div>
+            <p className="zn-eyebrow">YouTube discovery</p>
+            <h2>Discover candidates</h2>
+          </div>
+        </div>
+        {/* ... rest of existing discovery section ... */}
+      </section>
+
+      {/* ===== REVIEW QUEUE ===== */}
+      <section className="zn-panel zn-admin-panel">
+        <div className="zn-panel-head">
+          <div>
+            <p className="zn-eyebrow">Review queue</p>
+            <h2>Review candidates <span className="zn-count-pill">{candidates.length}</span></h2>
+          </div>
+        </div>
+        {/* ... rest of existing review section ... */}
+      </section>
+
+      {/* ===== SUPERADMIN SECTION ===== */}
+      {isSuperadmin ? (
+        <section className="zn-panel zn-admin-panel">
+          <div className="zn-panel-head">
+            <div>
+              <p className="zn-eyebrow">Superadmin</p>
+              <h2>User management</h2>
+            </div>
+          </div>
+          {users.map((targetUser) => (
+            <div key={targetUser._id} className="zn-admin-user-row">
+              <span>{targetUser.username}</span>
+              <span className="zn-muted">{targetUser.email}</span>
+              <select
+                aria-label={`Role for ${targetUser.username}`}
+                value={targetUser.role}
+                disabled={targetUser.role === 'SUPERADMIN'}
+                onChange={(event) => {
+                  // Only allow changing to USER or ADMIN, never SUPERADMIN via this UI
+                  const newRole = event.target.value;
+                  if (newRole === 'SUPERADMIN') {
+                    setError('SUPERADMIN role can only be assigned by secure setup, not via UI.');
+                  } else {
+                    apiPatch(`/api/admin/users/${targetUser._id}/role`, { role: newRole })
+                      .then(() => loadDashboard())
+                      .catch((e) => setError(e.message));
+                  }
+                }}
+                className="zn-input"
+              >
+                <option value="USER">USER</option>
+                <option value="ADMIN">ADMIN</option>
+                {targetUser.role === 'SUPERADMIN' && <option value="SUPERADMIN">SUPERADMIN</option>}
+              </select>
+              <button
+                type="button"
+                disabled={targetUser.role === 'SUPERADMIN'}
+                onClick={() => {
+                  if (window.confirm(`Delete user ${targetUser.username}?`)) {
+                    apiDelete(`/api/admin/users/${targetUser._id}`)
+                      .then(() => loadDashboard())
+                      .catch((e) => setError(e.message));
+                  }
+                }}
+                className="zn-btn zn-btn-danger zn-btn-sm"
+              >
+                Delete
+              </button>
+            </div>
+          ))}
+        </section>
+      ) : null}
+    </div>
+  );
+};
+
+export default AdminDashboard;
+
