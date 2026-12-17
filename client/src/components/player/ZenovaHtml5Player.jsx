@@ -1,14 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Captions,
+  ChevronDown,
   Maximize,
   Minimize,
   Pause,
   Play,
   RotateCcw,
+  Settings,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import Hls from 'hls.js';
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const VOLUME_STORAGE_KEY = 'zenova_player_volume';
@@ -61,10 +65,14 @@ const ZenovaHtml5Player = ({
   mediaType = 'progressive',
   poster = '',
   title = 'Video',
+  audioTracks: suppliedAudioTracks = [],
+  subtitleTracks: suppliedSubtitleTracks = [],
+  qualityTracks: suppliedQualityTracks = [],
   onError,
 }) => {
   const containerRef = useRef(null);
   const videoRef = useRef(null);
+  const hlsRef = useRef(null);
   const hideTimerRef = useRef(null);
 
   const [playing, setPlaying] = useState(false);
@@ -79,9 +87,16 @@ const ZenovaHtml5Player = ({
   const [fullscreen, setFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [error, setError] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [qualityOptions, setQualityOptions] = useState([]);
+  const [selectedQuality, setSelectedQuality] = useState(-1);
+  const [audioOptions, setAudioOptions] = useState([]);
+  const [selectedAudio, setSelectedAudio] = useState(-1);
+  const [subtitleOptions, setSubtitleOptions] = useState([]);
+  const [selectedSubtitle, setSelectedSubtitle] = useState(-1);
 
   const hlsSupported = useMemo(
-    () => (mediaType === 'hls' ? supportsNativeHls() : true),
+    () => (mediaType === 'hls' ? (supportsNativeHls() || Hls.isSupported()) : true),
     [mediaType]
   );
   const unsupportedHlsMessage = mediaType === 'hls' && !hlsSupported
@@ -159,6 +174,101 @@ const ZenovaHtml5Player = ({
   }, []);
 
   useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !src) return undefined;
+
+    setQualityOptions(
+      Array.isArray(suppliedQualityTracks)
+        ? suppliedQualityTracks.filter((item) => item && item.url).map((item, index) => ({
+            id: index,
+            label: item.label || item.quality || `${item.height || ''}p`.replace(/^p$/, ''),
+            url: item.url,
+          })).filter((item) => item.label)
+        : []
+    );
+
+    setAudioOptions(
+      Array.isArray(suppliedAudioTracks)
+        ? suppliedAudioTracks.filter((item) => item && item.label).map((item, index) => ({ id: index, ...item }))
+        : []
+    );
+
+    setSubtitleOptions(
+      Array.isArray(suppliedSubtitleTracks)
+        ? suppliedSubtitleTracks.filter((item) => item && item.src && item.label).map((item, index) => ({ id: index, ...item }))
+        : []
+    );
+
+    if (mediaType !== 'hls') {
+      return undefined;
+    }
+
+    let hls = null;
+    if (Hls.isSupported()) {
+      hls = new Hls({
+        enableWorker: true,
+        capLevelToPlayerSize: false,
+      });
+      hlsRef.current = hls;
+      hls.loadSource(src);
+      hls.attachMedia(video);
+
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        const levels = hls.levels
+          .map((level, index) => ({
+            id: index,
+            label: level.height ? `${level.height}p` : level.name || `Level ${index + 1}`,
+            height: level.height || 0,
+          }))
+          .filter((level) => level.label);
+        setQualityOptions(levels);
+        setSelectedQuality(hls.autoLevelEnabled ? -1 : hls.currentLevel);
+
+        const audioTracks = hls.audioTracks.map((track, index) => ({
+          id: index,
+          label: track.name || track.lang || `Audio ${index + 1}`,
+        }));
+        setAudioOptions(audioTracks);
+        setSelectedAudio(hls.audioTrack >= 0 ? hls.audioTrack : -1);
+
+        const subtitleTracks = hls.subtitleTracks.map((track, index) => ({
+          id: index,
+          label: track.name || track.lang || `Subtitle ${index + 1}`,
+        }));
+        setSubtitleOptions(subtitleTracks);
+        setSelectedSubtitle(-1);
+      });
+
+      hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+        if (hls.autoLevelEnabled) setSelectedQuality(-1);
+        else setSelectedQuality(data.level);
+      });
+      hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_event, data) => {
+        setSelectedAudio(data.id);
+      });
+      hls.on(Hls.Events.SUBTITLE_TRACK_SWITCH, (_event, data) => {
+        setSelectedSubtitle(data.id);
+      });
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal) {
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
+          else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+          else reportError('The HLS stream could not be loaded.');
+        }
+      });
+    } else if (supportsNativeHls()) {
+      video.src = src;
+    }
+
+    return () => {
+      if (hls) {
+        hls.destroy();
+      }
+      hlsRef.current = null;
+    };
+  }, [mediaType, reportError, src, suppliedAudioTracks, suppliedQualityTracks, suppliedSubtitleTracks]);
+
+  useEffect(() => {
     if (!activeError) return;
     setPlaying(false);
     setWaiting(false);
@@ -217,6 +327,56 @@ const ZenovaHtml5Player = ({
       return next;
     });
   }, [volume]);
+
+  const selectQuality = useCallback((qualityId) => {
+    const hls = hlsRef.current;
+    if (hls) {
+      if (qualityId === -1) {
+        hls.currentLevel = -1;
+      } else {
+        hls.currentLevel = qualityId;
+      }
+      setSelectedQuality(qualityId);
+      return;
+    }
+
+    const option = qualityOptions.find((item) => item.id === qualityId);
+    if (!option?.url || !videoRef.current) return;
+    const video = videoRef.current;
+    const savedTime = video.currentTime;
+    const shouldResume = !video.paused;
+    video.src = option.url;
+    video.load();
+    video.addEventListener('loadedmetadata', () => {
+      if (Number.isFinite(savedTime)) video.currentTime = savedTime;
+      if (shouldResume) video.play().catch(() => {});
+    }, { once: true });
+    setSelectedQuality(qualityId);
+  }, [qualityOptions]);
+
+  const selectAudio = useCallback((audioId) => {
+    const hls = hlsRef.current;
+    if (hls) {
+      hls.audioTrack = audioId;
+    }
+    setSelectedAudio(audioId);
+  }, []);
+
+  const selectSubtitle = useCallback((subtitleId) => {
+    const hls = hlsRef.current;
+    if (hls) {
+      hls.subtitleTrack = subtitleId;
+      hls.subtitleDisplay = subtitleId >= 0;
+    }
+
+    const video = videoRef.current;
+    if (video?.textTracks) {
+      Array.from(video.textTracks).forEach((track, index) => {
+        track.mode = index === subtitleId ? 'showing' : 'disabled';
+      });
+    }
+    setSelectedSubtitle(subtitleId);
+  }, []);
 
   const toggleFullscreen = useCallback(async () => {
     const container = containerRef.current;
@@ -369,6 +529,11 @@ const ZenovaHtml5Player = ({
         </div>
       ) : (
         <>
+          <div className="zn-html5-brand" aria-label="Zenova video player">
+            <span className="zn-html5-brand-mark">Z</span>
+            <span>ZENOVA</span>
+          </div>
+
           <video
             ref={videoRef}
             className="zn-html5-video"
@@ -417,7 +582,19 @@ const ZenovaHtml5Player = ({
               setMuted(event.currentTarget.muted);
             }}
             onRateChange={(event) => setPlaybackRate(event.currentTarget.playbackRate)}
-          />
+          >
+            {suppliedSubtitleTracks.map((track, index) => (
+              track?.src && track?.label ? (
+                <track
+                  key={`${track.src}-${index}`}
+                  kind="subtitles"
+                  src={track.src}
+                  srcLang={track.srclang || track.language || 'und'}
+                  label={track.label}
+                />
+              ) : null
+            ))}
+          </video>
 
           {activeError ? (
             <div className="zn-html5-error-overlay" role="alert">
@@ -468,6 +645,70 @@ const ZenovaHtml5Player = ({
                 />
                 <span className="zn-html5-time" aria-hidden="true">{isLive ? 'LIVE' : formatTime(seekableDuration)}</span>
               </div>
+              {settingsOpen ? (
+                <div className="zn-html5-settings" role="dialog" aria-label="Player settings">
+                  {qualityOptions.length > 0 ? (
+                    <div className="zn-html5-setting-section">
+                      <strong>Quality</strong>
+                      <div className="zn-html5-setting-options">
+                        <button type="button" className={selectedQuality === -1 ? 'is-active' : ''} onClick={() => selectQuality(-1)}>
+                          Auto
+                        </button>
+                        {qualityOptions.map((option) => (
+                          <button
+                            type="button"
+                            key={option.id}
+                            className={selectedQuality === option.id ? 'is-active' : ''}
+                            onClick={() => selectQuality(option.id)}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                  {audioOptions.length > 0 ? (
+                    <div className="zn-html5-setting-section">
+                      <strong>Audio</strong>
+                      <div className="zn-html5-setting-options">
+                        {audioOptions.map((option) => (
+                          <button
+                            type="button"
+                            key={option.id}
+                            className={selectedAudio === option.id ? 'is-active' : ''}
+                            onClick={() => selectAudio(option.id)}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                  {subtitleOptions.length > 0 ? (
+                    <div className="zn-html5-setting-section">
+                      <strong>Subtitles</strong>
+                      <div className="zn-html5-setting-options">
+                        <button type="button" className={selectedSubtitle === -1 ? 'is-active' : ''} onClick={() => selectSubtitle(-1)}>
+                          Off
+                        </button>
+                        {subtitleOptions.map((option) => (
+                          <button
+                            type="button"
+                            key={option.id}
+                            className={selectedSubtitle === option.id ? 'is-active' : ''}
+                            onClick={() => selectSubtitle(option.id)}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                  {qualityOptions.length === 0 && audioOptions.length === 0 && subtitleOptions.length === 0 ? (
+                    <p className="zn-html5-setting-empty">This source does not expose additional tracks or qualities.</p>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="zn-html5-button-row">
                 <div className="zn-html5-button-group">
                   <button
@@ -513,6 +754,16 @@ const ZenovaHtml5Player = ({
                       <option key={rate} value={rate}>{rate}x</option>
                     ))}
                   </select>
+                  <button
+                    type="button"
+                    className="zn-html5-icon-btn"
+                    onClick={() => setSettingsOpen((open) => !open)}
+                    aria-label={settingsOpen ? 'Close player settings' : 'Open player settings'}
+                    aria-expanded={settingsOpen}
+                    title="Settings"
+                  >
+                    <Settings size={18} aria-hidden="true" />
+                  </button>
                   <button
                     type="button"
                     className="zn-html5-icon-btn"

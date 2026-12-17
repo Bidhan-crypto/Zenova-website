@@ -1,12 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
   Clapperboard,
   ExternalLink,
   Facebook,
+  Maximize,
 } from 'lucide-react';
-import ZenovaHtml5Player from './ZenovaHtml5Player.jsx';
+import CustomZenovaPlayer from '../../../../video-player/components/CustomZenovaPlayer.jsx';
 import { resolvePlaybackSource } from '../../utils';
 
 const AnimePlayer = ({
@@ -21,6 +22,7 @@ const AnimePlayer = ({
   const embedUrl = source.embedUrl || '';
   const [frameLoaded, setFrameLoaded] = useState(false);
   const [slowLoad, setSlowLoad] = useState(false);
+  const frameRef = useRef(null);
 
   useEffect(() => {
     setFrameLoaded(false);
@@ -38,41 +40,42 @@ const AnimePlayer = ({
       ? 'Watch on Facebook'
       : 'Open video source';
 
+  const toggleFrameFullscreen = async () => {
+    const frame = frameRef.current;
+    if (!frame) return;
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else if (frame.requestFullscreen) await frame.requestFullscreen();
+      else if (frame.webkitRequestFullscreen) frame.webkitRequestFullscreen();
+    } catch {
+      // Fullscreen may be blocked by browser embedding policies.
+    }
+  };
+
   return (
     <div className="zn-player">
       <div
+        ref={frameRef}
         className={`zn-player-frame${isEmbed ? ' is-embed' : ''}${isEmbed && frameLoaded ? ' is-loaded' : ''}`}
         aria-busy={isEmbed && !frameLoaded}
       >
-        {isEmbed ? (
-          <>
-            <iframe
-              className="zn-player-iframe"
-              key={embedUrl}
-              src={embedUrl}
-              title={title}
-              loading="lazy"
-              onLoad={() => setFrameLoaded(true)}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
-              referrerPolicy="strict-origin-when-cross-origin"
-              allowFullScreen
-            />
-            {!frameLoaded ? (
-              <div className="zn-player-loading" aria-hidden="true">
-                <span className="zn-spinner" />
-                <p>{slowLoad ? 'Still waiting for the official player… It may be restricted or blocked.' : 'Preparing the official player…'}</p>
-              </div>
-            ) : null}
-          </>
-        ) : null}
-
-        {source.kind === 'html5' ? (
-          <ZenovaHtml5Player
-            key={`${source.url}:${source.mediaType}`}
-            src={source.url}
-            mediaType={source.mediaType}
-            poster={episode?.thumbnailUrl || ''}
-            title={title}
+        <button
+          type="button"
+          className="zn-player-fullscreen"
+          onClick={toggleFrameFullscreen}
+          aria-label="Toggle fullscreen"
+          title="Fullscreen"
+        >
+          <Maximize size={17} aria-hidden="true" />
+        </button>
+        {source.kind === 'html5' || isEmbed ? (
+          <CustomZenovaPlayer
+            episode={episode}
+            animeTitle={animeTitle}
+            seasonNumber={seasonNumber}
+            episodeNumber={episodeNumber}
+            onPrevEpisode={onPrevEpisode}
+            onNextEpisode={onNextEpisode}
           />
         ) : null}
 

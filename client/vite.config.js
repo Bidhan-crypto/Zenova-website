@@ -1,4 +1,5 @@
 import { readFile, readdir, writeFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
@@ -27,6 +28,12 @@ const stampServiceWorker = {
 export default defineConfig({
   plugins: [react(), stampServiceWorker],
   base: '/',
+  resolve: {
+    alias: {
+      react: fileURLToPath(new URL('./node_modules/react/', import.meta.url)),
+      'react-dom': fileURLToPath(new URL('./node_modules/react-dom/', import.meta.url)),
+    },
+  },
   build: {
     outDir: 'dist',
     assetsDir: 'assets',
