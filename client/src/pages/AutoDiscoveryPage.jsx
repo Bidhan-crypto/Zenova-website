@@ -34,6 +34,39 @@ const buttonStyle = {
   boxShadow: '0 8px 24px rgba(255, 112, 50, 0.18)',
 };
 
+class AutoDiscoveryErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidCatch(error, info) {
+    // Surface the real failure in the console instead of hiding it.
+    console.error('Auto Discovery failed to render:', error, info);
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="discovery-shell" style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: '24px' }}>
+        <div role="alert" style={{ ...cardStyle, textAlign: 'center' }}>
+          <h2>Auto Discovery could not be displayed</h2>
+          <p style={{ color: '#a5a9b8' }}>
+            {this.state.error?.message || 'An unexpected error occurred while rendering this page.'}
+          </p>
+          <button type="button" onClick={() => window.location.reload()} style={buttonStyle}>
+            Reload page
+          </button>
+        </div>
+      </div>
+    );
+  }
+}
+
 const AutoDiscoveryPage = () => {
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPERADMIN';
@@ -52,6 +85,7 @@ const AutoDiscoveryPage = () => {
   const [candidateForms, setCandidateForms] = useState({});
   const [verification, setVerification] = useState({});
   const [candidateQuery, setCandidateQuery] = useState('');
+  const [candidateFilter, setCandidateFilter] = useState('all');
   const [debouncedCandidateQuery, setDebouncedCandidateQuery] = useState('');
 
   // Debounced search query (300ms delay)
@@ -72,8 +106,8 @@ const AutoDiscoveryPage = () => {
         apiGet('/api/discovery/candidates?status=all'),
       ]);
       setOverview(overviewResult);
-      setChannels(channelResult.channels || []);
-      setCandidates(candidateResult.videos || []);
+      setChannels(Array.isArray(channelResult?.channels) ? channelResult.channels : []);
+      setCandidates(Array.isArray(candidateResult?.videos) ? candidateResult.videos : []);
     } catch (requestError) {
       setError(requestError.message);
     }
@@ -239,14 +273,17 @@ const AutoDiscoveryPage = () => {
   ] : [];
   const metricIcons = [Clapperboard, Activity, CheckCircle2, Clock3, ShieldCheck, XCircle];
   const filteredCandidates = useMemo(() => {
-    return candidates.filter((video) => {
+    const rows = Array.isArray(candidates) ? candidates : [];
+    const query = (debouncedCandidateQuery || '').trim().toLowerCase();
+    return rows.filter((video) => {
+      if (!video) return false;
       const searchText = [
         video.title,
         video.animeId?.name,
         video.animeTitle,
         video.channelTitle,
       ].filter(Boolean).join(' ').toLowerCase();
-      const matchesQuery = searchText.includes(debouncedCandidateQuery?.toLowerCase() || '');
+      const matchesQuery = !query || searchText.includes(query);
       const matchesFilter = candidateFilter === 'all'
         || (candidateFilter === 'organize' && (
           !video.animeId
@@ -264,6 +301,17 @@ const AutoDiscoveryPage = () => {
       return matchesQuery && matchesFilter;
     });
   }, [candidates, candidateFilter, debouncedCandidateQuery]);
+
+  const flagLookup = useMemo(
+    () => Object.fromEntries(candidates.map((video) => [
+      video?.videoId,
+      {
+        flags: Array.isArray(video?.reviewFlags) ? video.reviewFlags : [],
+        blockers: Array.isArray(video?.reviewBlockers) ? video.reviewBlockers : [],
+      },
+    ])),
+    [candidates]
+  );
 
   if (!isAdmin) {
     return (
@@ -453,10 +501,10 @@ const AutoDiscoveryPage = () => {
                       <span>Review: {video.approvalStatus || 'pending'}</span>
                       <span>Publication: {video.publicationStatus || 'unpublished'}</span>
                     </p>
-                    {(video.reviewFlags || []).map((flag) => (
+                    {(flagLookup[video.videoId]?.flags || []).map((flag) => (
                       <p key={flag} className="candidate-flag">{flag}</p>
                     ))}
-                    {(video.reviewBlockers || []).map((blocker) => (
+                    {(flagLookup[video.videoId]?.blockers || []).map((blocker) => (
                       <p key={blocker} className="candidate-flag">{blocker}</p>
                     ))}
                     {video.rejectionReason && <p className="discovery-error-text">{video.rejectionReason}</p>}
@@ -566,4 +614,10 @@ const ChannelRow = ({ channel, busy, onUpdate }) => {
   );
 };
 
-export default AutoDiscoveryPage;
+const AutoDiscoveryPageWithBoundary = (props) => (
+  <AutoDiscoveryErrorBoundary>
+    <AutoDiscoveryPage {...props} />
+  </AutoDiscoveryErrorBoundary>
+);
+
+export default AutoDiscoveryPageWithBoundary;

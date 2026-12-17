@@ -78,6 +78,10 @@ body,
   min-height: 100vh;
 }
 
+#root {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
 h1, h2, h3, h4, h5, h6, p {
   margin-top: 0;
   overflow-wrap: break-word;
@@ -701,7 +705,7 @@ a.zn-chip:hover {
   min-width: 0;
   min-height: 100vh;
   margin-left: var(--zn-sidebar-w);
-  padding-top: var(--zn-navbar-h);
+  padding-top: calc(var(--zn-navbar-h) + env(safe-area-inset-top));
 }
 
 .zn-page {
@@ -717,13 +721,13 @@ a.zn-chip:hover {
 
 .zn-navbar {
   position: fixed;
-  inset: 0 0 auto 0;
+  inset: 0 0 auto;
   z-index: 1200;
   display: flex;
   align-items: center;
   gap: clamp(12px, 2vw, 24px);
-  height: var(--zn-navbar-h);
-  padding: 0 clamp(14px, 2.4vw, 28px);
+  height: calc(var(--zn-navbar-h) + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) clamp(14px, 2.4vw, 28px) 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.075);
   background: rgba(7, 8, 11, 0.92);
   backdrop-filter: blur(10px) saturate(120%);
@@ -834,6 +838,155 @@ a.zn-chip:hover {
   align-items: center;
   gap: 9px;
   flex-shrink: 0;
+}
+
+.zn-install-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 179, 64, 0.3);
+  border-radius: 11px;
+  background: rgba(255, 145, 55, 0.1);
+  color: var(--zn-amber);
+  font-size: 0.84rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.zn-install-btn:hover {
+  border-color: rgba(255, 179, 64, 0.55);
+  background: rgba(255, 145, 55, 0.17);
+}
+
+.zn-install-btn svg {
+  flex-shrink: 0;
+}
+
+.zn-install-error {
+  position: fixed;
+  top: calc(var(--zn-navbar-h) + env(safe-area-inset-top) + 8px);
+  right: 16px;
+  z-index: 1300;
+  max-width: min(360px, calc(100vw - 32px));
+  padding: 12px 16px;
+  border: 1px solid rgba(255, 143, 143, 0.3);
+  border-radius: 12px;
+  background: var(--zn-surface);
+  color: var(--zn-danger);
+}
+
+.zn-install-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  display: grid;
+  place-items: center;
+  padding: max(20px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom));
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.zn-install-dialog {
+  position: relative;
+  width: min(100%, 440px);
+  padding: 28px;
+  border: 1px solid var(--zn-border-strong);
+  border-radius: 20px;
+  background: var(--zn-surface);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+}
+
+.zn-install-dialog h2 {
+  margin: 0 32px 18px 0;
+  font-size: 1.35rem;
+}
+
+.zn-install-dialog ol {
+  display: grid;
+  gap: 13px;
+  padding-left: 22px;
+  color: var(--zn-muted);
+}
+
+.zn-install-dialog li svg {
+  display: inline-block;
+  margin: 0 2px;
+  vertical-align: -3px;
+  color: var(--zn-amber);
+}
+
+.zn-install-dialog li strong {
+  color: var(--zn-text);
+}
+
+.zn-install-dialog > p:last-child {
+  margin: 18px 0 0;
+  color: var(--zn-muted-2);
+  font-size: 0.88rem;
+}
+
+.zn-install-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--zn-border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--zn-muted);
+  font-size: 1.45rem;
+}
+
+.zn-offline-banner {
+  position: fixed;
+  top: calc(var(--zn-navbar-h) + env(safe-area-inset-top) + 10px);
+  left: 50%;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  width: min(720px, calc(100vw - 28px));
+  padding: 13px 15px;
+  border: 1px solid rgba(255, 179, 64, 0.35);
+  border-radius: 14px;
+  background: rgba(16, 18, 26, 0.97);
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.36);
+  transform: translateX(-50%);
+}
+
+.zn-offline-banner > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.zn-offline-banner strong {
+  color: var(--zn-amber);
+  font-size: 0.9rem;
+}
+
+.zn-offline-banner span {
+  color: var(--zn-muted);
+  font-size: 0.82rem;
+}
+
+.zn-offline-banner button {
+  flex: 0 0 auto;
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 179, 64, 0.35);
+  border-radius: 10px;
+  background: rgba(255, 145, 55, 0.12);
+  color: var(--zn-amber);
+  font-weight: 700;
 }
 
 .zn-icon-btn {
@@ -5126,6 +5279,22 @@ select.zn-input option {
     height: 38px;
   }
 
+  .zn-install-btn {
+    width: 38px;
+    min-height: 38px;
+    padding: 0;
+  }
+
+  .zn-install-btn span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    clip-path: inset(50%);
+  }
+
   .zn-menu-btn {
     border-radius: 11px;
   }
@@ -5653,6 +5822,19 @@ select.zn-input option {
     height: 36px;
   }
 
+  .zn-install-btn {
+    width: 36px;
+    min-height: 36px;
+  }
+
+  .zn-offline-banner {
+    align-items: flex-start;
+  }
+
+  .zn-offline-banner span {
+    font-size: 0.76rem;
+  }
+
   .zn-profile-btn .zn-avatar {
     width: 30px;
     height: 30px;
@@ -5826,6 +6008,11 @@ select.zn-input option {
   .zn-icon-btn {
     width: 34px;
     height: 34px;
+  }
+
+  .zn-install-btn {
+    width: 34px;
+    min-height: 34px;
   }
 
   .zn-navbar-mark {

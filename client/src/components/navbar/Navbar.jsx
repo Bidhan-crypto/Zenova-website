@@ -3,10 +3,12 @@ import {
   Bell,
   Bookmark,
   ChevronDown,
+  Download,
   History,
   LogOut,
   Menu,
   Search,
+  Share,
   Shield,
   User,
 } from 'lucide-react';
@@ -20,6 +22,11 @@ const Navbar = ({ onOpenMenu }) => {
   const [query, setQuery] = useState('');
   const [profileOpen, setProfileOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState(null);
+  const [isIos, setIsIos] = useState(false);
+  const [isStandalone, setIsStandalone] = useState(false);
+  const [showIosInstructions, setShowIosInstructions] = useState(false);
+  const [installError, setInstallError] = useState('');
   const navigate = useNavigate();
   const location = useLocation();
   const profileRef = useRef(null);
@@ -28,6 +35,45 @@ const Navbar = ({ onOpenMenu }) => {
   const isAuthenticated = Boolean(user);
   const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPERADMIN';
   const initial = (user?.username || '?').charAt(0).toUpperCase();
+  const canOfferInstall = !isStandalone && (isIos || deferredInstallPrompt);
+
+  useEffect(() => {
+    const displayMode = window.matchMedia('(display-mode: standalone)');
+    const updateStandalone = () => {
+      setIsStandalone(displayMode.matches || navigator.standalone === true);
+    };
+    const handleBeforeInstallPrompt = (event) => {
+      event.preventDefault();
+      setDeferredInstallPrompt(event);
+    };
+    const handleInstalled = () => {
+      setDeferredInstallPrompt(null);
+      setIsStandalone(true);
+      setShowIosInstructions(false);
+    };
+    const platform = navigator.userAgent || navigator.platform || '';
+    setIsIos(/iPad|iPhone|iPod/i.test(platform)
+      || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+    updateStandalone();
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('appinstalled', handleInstalled);
+    displayMode.addEventListener?.('change', updateStandalone);
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', handleInstalled);
+      displayMode.removeEventListener?.('change', updateStandalone);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showIosInstructions) return undefined;
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') setShowIosInstructions(false);
+    };
+    document.addEventListener('keydown', closeOnEscape);
+    return () => document.removeEventListener('keydown', closeOnEscape);
+  }, [showIosInstructions]);
 
   useEffect(() => {
     setProfileOpen(false);
@@ -71,6 +117,25 @@ const Navbar = ({ onOpenMenu }) => {
     navigate('/');
   };
 
+  const handleInstall = async () => {
+    setInstallError('');
+    if (isIos) {
+      setShowIosInstructions(true);
+      return;
+    }
+    if (!deferredInstallPrompt) return;
+
+    const installPrompt = deferredInstallPrompt;
+    setDeferredInstallPrompt(null);
+    try {
+      await installPrompt.prompt();
+      await installPrompt.userChoice;
+    } catch (error) {
+      console.error('Zenova installation prompt failed:', error);
+      setInstallError('Installation could not be started. Please use your browser menu.');
+    }
+  };
+
   return (
     <header className="zn-navbar">
       <div className="zn-navbar-left">
@@ -102,6 +167,18 @@ const Navbar = ({ onOpenMenu }) => {
       </form>
 
       <div className="zn-navbar-right">
+        {canOfferInstall ? (
+          <button
+            type="button"
+            className="zn-install-btn"
+            aria-label="Install Zenova"
+            onClick={handleInstall}
+          >
+            <Download size={17} aria-hidden="true" />
+            <span>Install Zenova</span>
+          </button>
+        ) : null}
+
         <div className="zn-popover-wrap" ref={notificationsRef}>
           <button
             type="button"
@@ -186,6 +263,41 @@ const Navbar = ({ onOpenMenu }) => {
           </Link>
         )}
       </div>
+
+      {installError ? <p className="zn-install-error" role="alert">{installError}</p> : null}
+
+      {showIosInstructions ? (
+        <div
+          className="zn-install-scrim"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setShowIosInstructions(false);
+          }}
+        >
+          <section
+            className="zn-install-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="zn-install-title"
+          >
+            <button
+              type="button"
+              className="zn-install-close"
+              aria-label="Close installation instructions"
+              onClick={() => setShowIosInstructions(false)}
+            >
+              ×
+            </button>
+            <p className="zn-popover-eyebrow">Install Zenova</p>
+            <h2 id="zn-install-title">Add Zenova to your Home Screen</h2>
+            <ol>
+              <li>Tap the <Share size={16} aria-label="Share" /> Share button in your browser.</li>
+              <li>Choose <strong>Add to Home Screen</strong>.</li>
+              <li>Tap <strong>Add</strong> to finish.</li>
+            </ol>
+            <p>Streaming still needs an internet connection.</p>
+          </section>
+        </div>
+      ) : null}
     </header>
   );
 };

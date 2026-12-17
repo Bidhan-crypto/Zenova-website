@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#07080b" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>You&apos;re offline — Zenova</title>
+    <style>
+      :root { color-scheme: dark; font-family: Inter, "Segoe UI", system-ui, sans-serif; background: #07080b; color: #f7f5f1; }
+      * { box-sizing: border-box; }
+      body { display: grid; min-height: 100vh; min-height: 100dvh; place-items: center; margin: 0; padding: 24px; padding-top: max(24px, env(safe-area-inset-top)); padding-bottom: max(24px, env(safe-area-inset-bottom)); background: radial-gradient(600px 400px at 12% -8%, rgba(255, 122, 24, .12), transparent 55%), #07080b; }
+      main { width: min(100%, 520px); padding: clamp(26px, 7vw, 48px); border: 1px solid rgba(255,255,255,.1); border-radius: 24px; background: rgba(16,18,26,.88); text-align: center; box-shadow: 0 24px 80px rgba(0,0,0,.32); }
+      img { width: 76px; height: 76px; object-fit: contain; margin-bottom: 20px; }
+      h1 { margin: 0 0 10px; font-size: clamp(1.65rem, 6vw, 2.2rem); letter-spacing: -.04em; }
+      p { color: #a8a9b5; line-height: 1.65; }
+      .streaming { color: #ffd76a; }
+      button { min-height: 46px; margin-top: 12px; padding: 0 24px; border: 0; border-radius: 12px; background: linear-gradient(135deg, #ff7a18, #ffb340 55%, #ffd76a); color: #1b0f03; font: inherit; font-weight: 700; cursor: pointer; }
+      button:focus-visible { outline: 2px solid #ffd76a; outline-offset: 3px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <img src="/icons/zenova-192.png" alt="Zenova" />
+      <h1>You&apos;re offline</h1>
+      <p>Zenova couldn&apos;t reach the internet. Check your connection and try again. Previously loaded parts of the app may still be available.</p>
+      <p class="streaming">Anime streaming requires an internet connection. Episodes are not available offline.</p>
+      <button type="button" onclick="window.location.reload()">Retry</button>
+    </main>
+  </body>
+</html>

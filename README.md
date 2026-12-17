@@ -169,6 +169,7 @@ zenova/
 └── client/                  # Frontend
     ├── vite.config.js
     ├── index.html
+    ├── public/              # PWA manifest, offline page, service worker, and icons
     ├── src/
     │   ├── App.jsx          # React routes and layout
     │   ├── pages/
@@ -234,6 +235,8 @@ No sample anime or video data is seeded automatically.
    - Build: `npm run build`
    - Publish: `dist`
    - Env var: `VITE_API_URL` = your backend URL
+   - Add a rewrite `/*` → `/index.html` so direct React Router URLs and
+     standalone app navigation resolve to the frontend shell.
 
 3. **Domain**: Add custom domain, enable HTTPS
 
@@ -258,6 +261,25 @@ No sample anime or video data is seeded automatically.
 - **Mobile**: Full-width layout, hamburger or auto-hide sidebar
 - No horizontal scrolling, no overlapping elements
 - All icons and text scale appropriately
+- iOS safe areas are respected in standalone mode
+
+## 📲 Install Zenova
+
+The production frontend is an installable Progressive Web App. Deploy the
+Render Static Site over HTTPS (as configured above); the service worker is
+registered only in production. It caches the application shell and static
+build assets, but never API responses, authenticated/private data, or video.
+When offline, previously cached app files may open and Zenova explains that
+streaming requires an internet connection. Episodes are not available offline.
+
+- **Windows / supported desktop browsers**: Open the HTTPS site in Edge or
+  Chrome and select the install icon in the address bar, or use **Install
+  Zenova** in the site header when the browser offers installation.
+- **Android**: Open the HTTPS site in Chrome and tap **Install Zenova** when
+  offered, or use the browser menu and choose **Install app** / **Add to Home
+  screen**.
+- **iPhone / iPad**: Open the site in Safari, tap **Install** in the header for
+  instructions, then use Share → **Add to Home Screen** → **Add**.
 
 ## 🆕 Version Roadmap (Future)
 
