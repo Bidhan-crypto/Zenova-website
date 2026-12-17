@@ -17,6 +17,7 @@ import {
   getFlatEpisodes,
   getPublicSeasons,
   getSeasonCount,
+  getWatchPath,
   languageLabel,
 } from '../utils/anime.js';
 
@@ -87,7 +88,8 @@ const WatchPage = () => {
 
   const goToEpisode = (target, replace = true) => {
     if (!target) return;
-    navigate(`/watch/${animeId}/${target.seasonNumber}/${target.episodeNumber}`, { replace });
+    const path = getWatchPath(animeId, target);
+    if (path) navigate(path, { replace });
   };
 
   if (loading) {
@@ -211,7 +213,7 @@ const WatchPage = () => {
             </div>
             <p className="zn-content-note">
               <Info size={15} aria-hidden="true" />
-              Playback is embedded from YouTube. If an episode is restricted by the rights holder, it may not be playable here.
+              Major platforms use their official YouTube or Facebook embedded player. Authorized direct streams play in Zenova&apos;s HTML5 player. If a video is restricted by the rights holder, it may not be playable here.
             </p>
           </section>
         </div>

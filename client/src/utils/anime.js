@@ -32,14 +32,31 @@ export function getEpisodeProvider(episode) {
 
 export function hasPlayableEpisodeRef(episode) {
   if (!episode) return false;
-  if (getEpisodeProvider(episode) === 'facebook') return Boolean(episode.externalVideoId);
-  return Boolean(episode.youtubeVideoId || episode.externalVideoId);
+  const provider = String(episode.provider || '').toLowerCase();
+  if (provider === 'facebook') {
+    return Boolean(episode.externalVideoId) || isFacebookUrl(episode.sourceUrl);
+  }
+  if (provider === 'direct') {
+    return Boolean(getDirectPlaybackSource(episode));
+  }
+  if (provider === 'youtube') {
+    return Boolean(episode.youtubeVideoId || episode.externalVideoId);
+  }
+  if (provider) {
+    // Unknown provider: keep legacy id references playable, or a validated
+    // direct stream URL.
+    return Boolean(episode.youtubeVideoId || episode.youtubeId || episode.externalVideoId)
+      || Boolean(getDirectPlaybackSource(episode));
+  }
+  return Boolean(episode.youtubeVideoId || episode.youtubeId || episode.externalVideoId)
+    || isFacebookUrl(episode.sourceUrl)
+    || Boolean(getDirectPlaybackSource(episode));
 }
 
 // Return the direct/custom video source URL for an episode, if one is set.
 export function getSourceUrl(episode) {
   if (!episode) return '';
-  return episode.sourceUrl || episode.videoUrl || episode.directVideoUrl || '';
+  return episode.directVideoUrl || episode.videoUrl || episode.sourceUrl || episode.episodeUrl || '';
 }
 
 // Return the embed reference for an episode, if one is set.
@@ -51,14 +68,263 @@ export function getEmbedReference(episode) {
 // Return true when an episode has a playable video reference of any kind.
 export function canPlay(episode) {
   if (!episode) return false;
-  return Boolean(
-    episode.youtubeVideoId ||
-    episode.youtubeId ||
-    episode.externalVideoId ||
-    episode.sourceUrl ||
-    episode.videoUrl ||
-    episode.directVideoUrl
+  return resolvePlaybackSource(episode).kind !== 'none';
+}
+
+const YOUTUBE_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'youtu.be',
+  'www.youtu.be',
+  'youtube-nocookie.com',
+  'www.youtube-nocookie.com',
+]);
+
+const FACEBOOK_HOSTS = new Set([
+  'facebook.com',
+  'www.facebook.com',
+  'm.facebook.com',
+  'web.facebook.com',
+  'fb.watch',
+]);
+
+// Hosts that serve embeddable pages, never raw media streams.
+const UNSUPPORTED_EMBED_HOSTS = new Set([
+  'vimeo.com',
+  'player.vimeo.com',
+  'dailymotion.com',
+  'www.dailymotion.com',
+  'tiktok.com',
+  'www.tiktok.com',
+  'instagram.com',
+  'www.instagram.com',
+  'twitter.com',
+  'x.com',
+  'twitch.tv',
+  'www.twitch.tv',
+]);
+
+const DIRECT_EXTENSIONS = {
+  mp4: 'progressive',
+  m4v: 'progressive',
+  webm: 'progressive',
+  ogv: 'progressive',
+  ogg: 'progressive',
+  m3u8: 'hls',
+};
+
+const DIRECT_PROVIDERS = new Set(['direct', 'custom', 'html5', 'stream', 'self', 'selfhosted', 'self-hosted']);
+
+function parseSafeUrl(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function isYouTubeUrl(value) {
+  const parsed = parseSafeUrl(value);
+  return Boolean(parsed && YOUTUBE_HOSTS.has(parsed.hostname.toLowerCase()));
+}
+
+export function isFacebookUrl(value) {
+  const parsed = parseSafeUrl(value);
+  return Boolean(parsed && FACEBOOK_HOSTS.has(parsed.hostname.toLowerCase()));
+}
+
+function isValidYouTubeId(value) {
+  const id = String(value || '').trim();
+  return /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : '';
+}
+
+export function extractYouTubeVideoId(value) {
+  const parsed = parseSafeUrl(value);
+  if (!parsed) return '';
+  const host = parsed.hostname.toLowerCase();
+  if (!YOUTUBE_HOSTS.has(host)) return '';
+  if (host === 'youtu.be' || host === 'www.youtu.be') {
+    const segment = parsed.pathname.split('/').filter(Boolean)[0];
+    return isValidYouTubeId(segment);
+  }
+  if (parsed.pathname === '/watch') {
+    return isValidYouTubeId(parsed.searchParams.get('v'));
+  }
+  const match = /^\/(?:embed|shorts|live|v)\/([A-Za-z0-9_-]+)/.exec(parsed.pathname);
+  return match ? isValidYouTubeId(match[1]) : '';
+}
+
+function classifyDirectUrl(value, { allowExtensionless = false } = {}) {
+  const parsed = parseSafeUrl(value);
+  if (!parsed) return null;
+  const host = parsed.hostname.toLowerCase();
+  if (YOUTUBE_HOSTS.has(host) || FACEBOOK_HOSTS.has(host) || UNSUPPORTED_EMBED_HOSTS.has(host)) {
+    return null;
+  }
+  const pathname = parsed.pathname.toLowerCase();
+  const extensionMatch = /\.([a-z0-9]+)$/.exec(pathname);
+  const extension = extensionMatch?.[1] || '';
+  if (extension && Object.prototype.hasOwnProperty.call(DIRECT_EXTENSIONS, extension)) {
+    return { url: parsed.href, mediaType: DIRECT_EXTENSIONS[extension] };
+  }
+  if (extension) return null;
+  if (!allowExtensionless) return null;
+  if (!pathname || pathname === '/') return null;
+  // Reject page-like endpoints; direct streams may omit an extension only on
+  // stream-style paths (for example /stream/abc123).
+  if (/^\/(embed|watch|player|video|videos|shorts|reel|reels)(\/|$)/.test(pathname)) return null;
+  return { url: parsed.href, mediaType: 'progressive' };
+}
+
+function getDirectPlaybackSource(episode) {
+  if (!episode) return null;
+  const provider = String(episode.provider || '').toLowerCase();
+  const allowExtensionless = DIRECT_PROVIDERS.has(provider) || Boolean(episode.directVideoUrl);
+  const explicitCandidates = [
+    episode.directVideoUrl,
+    episode.videoUrl,
+    episode.episodeUrl,
+  ].filter(Boolean);
+  for (const candidate of explicitCandidates) {
+    const resolved = classifyDirectUrl(candidate, { allowExtensionless: true });
+    if (resolved) return resolved;
+  }
+  if (episode.sourceUrl) {
+    const resolved = classifyDirectUrl(episode.sourceUrl, { allowExtensionless });
+    if (resolved) return resolved;
+  }
+  return null;
+}
+
+function buildYouTubeResolution(videoId) {
+  const id = isValidYouTubeId(videoId);
+  if (!id) return null;
+  return {
+    kind: 'youtube',
+    videoId: id,
+    embedUrl: `https://www.youtube.com/embed/${encodeURIComponent(id)}?rel=0&modestbranding=1&playsinline=1&color=white`,
+    watchUrl: `https://www.youtube.com/watch?v=${encodeURIComponent(id)}`,
+  };
+}
+
+function buildFacebookResolution(episode) {
+  if (!episode) return null;
+  const externalId = String(episode.externalVideoId || '').trim();
+  let watchUrl = '';
+  if (isFacebookUrl(episode.sourceUrl)) {
+    watchUrl = episode.sourceUrl;
+  } else if (/^[A-Za-z0-9_-]+$/.test(externalId)) {
+    watchUrl = `https://www.facebook.com/watch/?v=${encodeURIComponent(externalId)}`;
+  }
+  const embedReference = String(episode.embedReference || '').trim();
+  const parsedReference = parseSafeUrl(embedReference);
+  const isPluginReference = Boolean(
+    parsedReference
+    && ['facebook.com', 'www.facebook.com'].includes(parsedReference.hostname.toLowerCase())
+    && parsedReference.pathname === '/plugins/video.php'
   );
+  const embedUrl = isPluginReference
+    ? parsedReference.href
+    : (watchUrl
+      ? `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(watchUrl)}&show_text=false&width=560&height=315`
+      : '');
+  if (!embedUrl) return null;
+  if (!watchUrl && parsedReference) {
+    const href = parsedReference.searchParams.get('href');
+    if (isFacebookUrl(href)) watchUrl = href;
+  }
+  return {
+    kind: 'facebook',
+    embedUrl,
+    watchUrl,
+  };
+}
+
+/**
+ * Decide how an episode should be played. Only official YouTube/Facebook
+ * embeds or validated direct media URLs reach a player; unknown or malformed
+ * sources return an explanatory result instead of being handed to <video>.
+ */
+export function resolvePlaybackSource(episode) {
+  if (!episode) {
+    return { kind: 'none', reason: 'No episode is selected.' };
+  }
+  const provider = String(episode.provider || '').toLowerCase();
+
+  if (provider === 'youtube') {
+    const candidates = [episode.youtubeVideoId, episode.youtubeId, episode.externalVideoId];
+    for (const candidate of candidates) {
+      const resolved = buildYouTubeResolution(candidate);
+      if (resolved) return resolved;
+    }
+    const fromUrl = extractYouTubeVideoId(episode.sourceUrl)
+      || extractYouTubeVideoId(episode.embedReference)
+      || extractYouTubeVideoId(episode.videoUrl);
+    if (fromUrl) return buildYouTubeResolution(fromUrl);
+    return {
+      kind: 'unsupported',
+      reason: 'This episode is missing its YouTube video ID, so the official YouTube player cannot be loaded.',
+    };
+  }
+
+  if (provider === 'facebook') {
+    const resolved = buildFacebookResolution(episode);
+    if (resolved) return resolved;
+    return {
+      kind: 'unsupported',
+      reason: 'This episode is missing its Facebook video reference, so the official Facebook player cannot be loaded.',
+    };
+  }
+
+  if (DIRECT_PROVIDERS.has(provider)) {
+    const direct = getDirectPlaybackSource(episode);
+    if (direct) return { kind: 'html5', ...direct };
+    return {
+      kind: 'unsupported',
+      reason: 'This direct stream URL is missing or is not a supported HTTPS video source.',
+    };
+  }
+
+  if (provider) {
+    // Legacy or unrecognised provider names: allow real provider references
+    // only when the fields themselves are unambiguous.
+    const ytId = isValidYouTubeId(episode.youtubeVideoId);
+    if (ytId && !episode.externalVideoId) return buildYouTubeResolution(ytId);
+    if (isFacebookUrl(episode.sourceUrl) || isFacebookUrl(episode.embedReference)) {
+      const facebook = buildFacebookResolution(episode);
+      if (facebook) return facebook;
+    }
+    const direct = getDirectPlaybackSource(episode);
+    if (direct) return { kind: 'html5', ...direct };
+    return {
+      kind: 'unsupported',
+      reason: 'This episode uses a playback source that Zenova does not support in the browser.',
+    };
+  }
+
+  // Records saved before the provider field existed (legacy YouTube episodes,
+  // or administrator-entered direct URLs).
+  const legacyYouTubeId = isValidYouTubeId(episode.youtubeVideoId)
+    || isValidYouTubeId(episode.youtubeId)
+    || extractYouTubeVideoId(episode.sourceUrl)
+    || extractYouTubeVideoId(episode.embedReference)
+    || extractYouTubeVideoId(episode.videoUrl);
+  if (legacyYouTubeId) return buildYouTubeResolution(legacyYouTubeId);
+
+  if (isFacebookUrl(episode.sourceUrl) || isFacebookUrl(episode.embedReference) || (episode.externalVideoId && !episode.youtubeVideoId)) {
+    const facebook = buildFacebookResolution(episode);
+    if (facebook) return facebook;
+  }
+
+  const direct = getDirectPlaybackSource(episode);
+  if (direct) return { kind: 'html5', ...direct };
+
+  return { kind: 'none', reason: 'This episode does not have a playable video source yet.' };
 }
 
 // Updated: getPublicSeasons now works with the new seasons array structure
@@ -129,9 +395,11 @@ export function getBackdropUrl(anime) {
 
 export function getWatchPath(animeId, episode) {
   if (!animeId || !episode) return null;
-  const seasonNumber = episode.seasonNumber ?? episode.season;
-  if (seasonNumber === undefined || seasonNumber === null) return null;
-  return `/watch/${animeId}/${seasonNumber}/${episode.episodeNumber}`;
+  const seasonNumber = Number(episode.seasonNumber ?? episode.season);
+  const episodeNumber = Number(episode.episodeNumber);
+  if (!Number.isInteger(seasonNumber) || seasonNumber < 1) return null;
+  if (!Number.isInteger(episodeNumber) || episodeNumber < 1) return null;
+  return `/watch/${encodeURIComponent(String(animeId))}/${seasonNumber}/${episodeNumber}`;
 }
 
 export function getFirstEpisode(anime) {

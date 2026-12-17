@@ -72,6 +72,49 @@ function validateHttpsUrl(value) {
   return url.href;
 }
 
+// Short-lived metadata cache shared between /fetch or /playlist and /import.
+// Import still re-validates playback from the cached metadata, but avoids
+// calling YouTube/Facebook twice for the same video during one admin action.
+const VIDEO_META_CACHE_TTL_MS = 5 * 60 * 1000;
+const VIDEO_META_CACHE_LIMIT = 200;
+const videoMetaCache = new Map();
+
+function videoMetaCacheKey(provider, externalVideoId, sourceUrl = '') {
+  return provider === 'facebook'
+    ? `facebook:${externalVideoId}:${sourceUrl || ''}`
+    : `${provider}:${externalVideoId}`;
+}
+
+function getCachedVideoMeta(provider, externalVideoId, sourceUrl = '') {
+  const key = videoMetaCacheKey(provider, externalVideoId, sourceUrl);
+  const entry = videoMetaCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    videoMetaCache.delete(key);
+    return null;
+  }
+  return entry.meta;
+}
+
+function setCachedVideoMeta(provider, externalVideoId, meta, sourceUrl = '') {
+  if (!provider || !externalVideoId || !meta) return;
+  if (videoMetaCache.size >= VIDEO_META_CACHE_LIMIT) {
+    const now = Date.now();
+    for (const [key, entry] of videoMetaCache) {
+      if (entry.expiresAt <= now) videoMetaCache.delete(key);
+    }
+    while (videoMetaCache.size >= VIDEO_META_CACHE_LIMIT) {
+      const oldestKey = videoMetaCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      videoMetaCache.delete(oldestKey);
+    }
+  }
+  videoMetaCache.set(videoMetaCacheKey(provider, externalVideoId, sourceUrl), {
+    meta,
+    expiresAt: Date.now() + VIDEO_META_CACHE_TTL_MS,
+  });
+}
+
 async function logAttempt(fields) {
   try {
     return await VideoImport.create(fields);
@@ -125,26 +168,31 @@ async function loadAnimeDocs() {
 }
 
 async function enrichCandidate(candidate, animeDocs) {
-  const identification = await identifyAnime(
-    {
-      title: candidate.title,
-      description: candidate.description,
-      channelTitle: candidate.channelTitle,
-      playlistTitle: candidate.playlistTitle || '',
-    },
-    animeDocs,
-    {
-      allowDefaultSeason: candidate.provider !== 'facebook',
-      allowExternalAnimeLookup: candidate.provider !== 'facebook',
-    }
-  );
-  const duplicate = await findExistingEpisode(candidate.provider, candidate.externalVideoId);
+  const needsChannelLookup = candidate.provider === 'youtube' && Boolean(candidate.channelId);
+  const [identification, duplicate, channel] = await Promise.all([
+    identifyAnime(
+      {
+        title: candidate.title,
+        description: candidate.description,
+        channelTitle: candidate.channelTitle,
+        playlistTitle: candidate.playlistTitle || '',
+      },
+      animeDocs,
+      {
+        allowDefaultSeason: candidate.provider !== 'facebook',
+        allowExternalAnimeLookup: candidate.provider !== 'facebook',
+      }
+    ),
+    findExistingEpisode(candidate.provider, candidate.externalVideoId),
+    needsChannelLookup
+      ? AuthorizedChannel.findOne({ channelId: candidate.channelId })
+        .select('rightsVerificationStatus active permissionExpiresAt')
+        .lean()
+      : Promise.resolve(null),
+  ]);
 
   let sourceAuthorization = 'confirmation-required';
-  if (candidate.provider === 'youtube' && candidate.channelId) {
-    const channel = await AuthorizedChannel.findOne({ channelId: candidate.channelId })
-      .select('rightsVerificationStatus active permissionExpiresAt')
-      .lean();
+  if (needsChannelLookup) {
     if (channel && channel.rightsVerificationStatus === 'verified' && channel.active
       && (!channel.permissionExpiresAt || new Date(channel.permissionExpiresAt) > new Date())) {
       sourceAuthorization = 'authorized-channel';
@@ -261,37 +309,53 @@ async function createAnimeAutomatically(user, payload) {
   return { anime, created: true };
 }
 
-async function performImport(user, payload, importSource) {
+async function performImport(user, payload, importSource, context = {}) {
   const provider = payload.provider;
   const externalVideoId = sanitizeText(payload.externalVideoId, 100);
   if (!['youtube', 'facebook'].includes(provider) || !externalVideoId) {
     throw httpError(400, 'INVALID_VIDEO', 'A valid provider and video reference are required.');
   }
 
+  const requestedFacebookSourceUrl = sanitizeText(payload.sourceUrl, 2048)
+    || `https://www.facebook.com/watch/?v=${externalVideoId}`;
+  const cacheSourceUrl = provider === 'facebook'
+    ? (validateHttpsUrl(requestedFacebookSourceUrl) || requestedFacebookSourceUrl)
+    : '';
+
+  // Avoid provider calls and identification work when this video is already
+  // linked to an episode in the catalogue.
+  const existingEpisode = await findExistingEpisode(provider, externalVideoId);
+  if (existingEpisode) {
+    throw httpError(409, 'DUPLICATE', 'THIS VIDEO HAS ALREADY BEEN ADDED.', { existing: existingEpisode });
+  }
+
   // Re-verify against the provider server-side; never trust client metadata
-  // for embeddability or the canonical source details.
-  let meta;
+  // for embeddability or the canonical source details. Metadata fetched
+  // moments ago by /fetch or /playlist is reused for this short window.
+  let meta = getCachedVideoMeta(provider, externalVideoId, cacheSourceUrl);
+  if (!meta) {
+    if (provider === 'youtube') {
+      meta = await fetchYouTubeVideo(externalVideoId);
+    } else {
+      meta = await fetchFacebookVideo({
+        externalVideoId,
+        sourceUrl: cacheSourceUrl || `https://www.facebook.com/watch/?v=${externalVideoId}`,
+      });
+    }
+    setCachedVideoMeta(provider, externalVideoId, meta, cacheSourceUrl);
+  }
   if (provider === 'youtube') {
-    meta = await fetchYouTubeVideo(externalVideoId);
     if (meta.playbackStatus !== 'available') {
       throw httpError(409, 'VIDEO_UNAVAILABLE', 'That YouTube video cannot be embedded, so it cannot be imported as a playable episode.');
     }
-  } else {
-    const sourceUrl = sanitizeText(payload.sourceUrl, 2048)
-      || `https://www.facebook.com/watch/?v=${externalVideoId}`;
-    meta = await fetchFacebookVideo({
-      externalVideoId,
-      sourceUrl: validateHttpsUrl(sourceUrl) || `https://www.facebook.com/watch/?v=${externalVideoId}`,
-    });
-    if (meta.playbackStatus === 'unavailable') {
-      throw httpError(409, 'VIDEO_UNAVAILABLE', meta.playbackReason);
-    }
+  } else if (meta.playbackStatus === 'unavailable') {
+    throw httpError(409, 'VIDEO_UNAVAILABLE', meta.playbackReason);
     // playable when Facebook confirms it is public/embeddable via oEmbed;
     // otherwise the admin's explicit confirmation covers unverifiable playback.
   }
 
   // Run anime identification server-side using the freshly fetched metadata.
-  const animeDocs = await loadAnimeDocs();
+  const animeDocs = context.animeDocs || await loadAnimeDocs();
   const identification = await identifyAnime(
     {
       title: meta.title,
@@ -310,10 +374,6 @@ async function performImport(user, payload, importSource) {
   // Do not block the import just because metadata is missing.
 
   const videoKey = videoKeyFor(provider, externalVideoId);
-  const existingEpisode = await findExistingEpisode(provider, externalVideoId);
-  if (existingEpisode) {
-    throw httpError(409, 'DUPLICATE', 'THIS VIDEO HAS ALREADY BEEN ADDED.', { existing: existingEpisode });
-  }
   const existingVideo = await Video.findOne({ videoId: videoKey }).select('_id approved publicationStatus').lean();
   if (existingVideo?.approved && existingVideo?.publicationStatus === 'published') {
     throw httpError(409, 'DUPLICATE', 'THIS VIDEO HAS ALREADY BEEN ADDED.', { existing: null });
@@ -342,11 +402,16 @@ async function performImport(user, payload, importSource) {
       ? identification.language
       : 'unknown');
 
-  // Find or create the anime record automatically.
-  // Use payload animeTitle if identification didn't match, to support manual entry.
-  const payloadAnimeTitle = payload.animeTitle ? String(payload.animeTitle).trim() : '';
-  const effectiveAnimeTitle = identification.animeTitle || payloadAnimeTitle;
-  const effectiveAnimeTitleSource = effectiveAnimeTitle === payloadAnimeTitle ? 'manual' : (identification.animeTitle ? 'identified' : 'manual');
+  // Find or create the anime record automatically. Manual fields from the
+  // importer form were pre-filled from identification, so they are safe to
+  // prefer when the administrator explicitly edits them.
+  const payloadAnimeId = payload.animeId ? sanitizeText(payload.animeId, 200) : '';
+  const payloadAnimeTitle = payload.animeTitle ? sanitizeText(payload.animeTitle, 150) : '';
+  const identifiedTitle = String(identification.animeTitle || '').trim();
+  const manualTitleDiffers = Boolean(payloadAnimeTitle)
+    && payloadAnimeTitle.toLowerCase() !== identifiedTitle.toLowerCase()
+    && payloadAnimeTitle.toLowerCase() !== String(identification.matchedAnime?.name || '').toLowerCase();
+  const effectiveAnimeTitle = payloadAnimeTitle || identifiedTitle;
 
   // Facebook imports have no default season/episode fallback: the anime,
   // season, episode and language must be known (auto-detected or entered
@@ -371,29 +436,56 @@ async function performImport(user, payload, importSource) {
   let anime = null;
   let createdAnime = false;
 
-  if (identification.matchedAnime) {
+  if (payloadAnimeId) {
+    anime = await Anime.findOne({ animeId: payloadAnimeId });
+    if (!anime) {
+      throw httpError(404, 'ANIME_NOT_FOUND', 'The selected anime no longer exists.');
+    }
+  } else if (identification.matchedAnime && !manualTitleDiffers) {
     anime = await Anime.findOne({ animeId: identification.matchedAnime.animeId });
     if (!anime) throw httpError(404, 'ANIME_NOT_FOUND', 'The matched anime no longer exists.');
-  } else if (effectiveAnimeTitle) {
-    // Try to resolve via AniList/Jikan first, then create a new anime record.
-    const externalMeta = identification.animeMetadata || null;
-    const created = await createAnimeAutomatically(user, {
-      name: effectiveAnimeTitle,
-      description: externalMeta?.description || meta.description || '',
-      thumbnailUrl: externalMeta?.posterUrl || meta.thumbnailUrl || '',
-      posterUrl: externalMeta?.posterUrl || meta.thumbnailUrl || '',
-      bannerUrl: externalMeta?.bannerUrl || meta.thumbnailUrl || '',
-      genres: externalMeta?.genres || [],
-      releaseYear: externalMeta?.releaseYear || null,
-      metadataProvider: externalMeta?.metadataProvider || null,
-      metadataExternalId: externalMeta?.metadataExternalId || null,
-      totalEpisodes: externalMeta?.totalEpisodes || null,
-      seasonInfo: externalMeta?.seasonInfo || '',
-      audioLanguage: detectedLanguage,
-    });
-    anime = created.anime;
-    createdAnime = created.created;
-  } else {
+  }
+
+  if (!anime && effectiveAnimeTitle) {
+    if (manualTitleDiffers) {
+      // The administrator chose a different title/anime: match an existing
+      // catalogue entry by that title or create it without mixing metadata
+      // from the originally detected (different) anime.
+      const resolved = await findOrCreateAnime(effectiveAnimeTitle, {
+        description: sanitizeText(meta.description || '', 5000),
+        thumbnailUrl: sanitizeText(meta.thumbnailUrl || '', 1000),
+        channelId: provider === 'youtube' ? (meta.channelId || '') : '',
+        channelTitle: sanitizeText(meta.channelTitle || '', 200),
+        audioLanguage: detectedLanguage,
+        language: detectedLanguage,
+      }, animeDocs);
+      if (!resolved.anime) {
+        throw httpError(400, 'ANIME_REQUIRED', 'Could not create the anime record from that title.');
+      }
+      anime = resolved.anime;
+      createdAnime = Boolean(resolved.created);
+    } else {
+      // Try to resolve via AniList/Jikan metadata first, then create a new anime record.
+      const externalMeta = identification.animeMetadata || null;
+      const created = await createAnimeAutomatically(user, {
+        name: effectiveAnimeTitle,
+        description: externalMeta?.description || meta.description || '',
+        thumbnailUrl: externalMeta?.posterUrl || meta.thumbnailUrl || '',
+        posterUrl: externalMeta?.posterUrl || meta.thumbnailUrl || '',
+        bannerUrl: externalMeta?.bannerUrl || meta.thumbnailUrl || '',
+        genres: externalMeta?.genres || [],
+        releaseYear: externalMeta?.releaseYear || null,
+        metadataProvider: externalMeta?.metadataProvider || null,
+        metadataExternalId: externalMeta?.metadataExternalId || null,
+        totalEpisodes: externalMeta?.totalEpisodes || null,
+        seasonInfo: externalMeta?.seasonInfo || '',
+        audioLanguage: detectedLanguage,
+      });
+      anime = created.anime;
+      createdAnime = created.created;
+    }
+  }
+  if (!anime) {
     throw httpError(400, 'ANIME_IDENTIFICATION_FAILED', 'Could not identify the anime from this video. The video may not be a recognised anime episode.');
   }
 
@@ -425,7 +517,7 @@ async function performImport(user, payload, importSource) {
   }
 
   const now = new Date();
-  const episodeTitle = sanitizeText(identification.episodeTitle || meta.title, 300);
+  const episodeTitle = sanitizeText(payload.episodeTitle || identification.episodeTitle || meta.title, 300);
   const description = sanitizeText(meta.description, 5000);
   // Thumbnail and duration are optional for Facebook imports: fall back to
   // the anime poster when the provider supplies no thumbnail. Duration may
@@ -550,9 +642,9 @@ async function performImport(user, payload, importSource) {
   };
 }
 
-async function performImportLogged(user, payload, importSource = 'manual') {
+async function performImportLogged(user, payload, importSource = 'manual', context = {}) {
   try {
-    return await performImport(user, payload, importSource);
+    return await performImport(user, payload, importSource, context);
   } catch (error) {
     const status = error.code === 'DUPLICATE' || error.code === 'EPISODE_SLOT_TAKEN'
       ? 'DUPLICATE'
@@ -618,6 +710,12 @@ router.post('/fetch', ...adminOnly, rateLimit(60 * 1000, 120), async (req, res) 
     const candidate = parsed.provider === 'youtube'
       ? await fetchYouTubeVideo(parsed.externalVideoId)
       : await fetchFacebookVideo(parsed);
+    setCachedVideoMeta(
+      candidate.provider,
+      candidate.externalVideoId,
+      candidate,
+      candidate.provider === 'facebook' ? candidate.sourceUrl : ''
+    );
     const animeDocs = await loadAnimeDocs();
     const enriched = await enrichCandidate(candidate, animeDocs);
     return res.json({ video: candidate, ...enriched });
@@ -654,12 +752,13 @@ router.post('/playlist', ...adminOnly, rateLimit(60 * 1000, 20), async (req, res
 
   try {
     const result = await fetchYouTubePlaylist(playlistId, { maxItems: req.body?.maxItems });
-    const animeDocs = await loadAnimeDocs();
-    const refMap = new Map();
-    const allAnime = await Anime.find({})
-      .select('animeId name seasons.seasonNumber seasons.episodes.provider seasons.episodes.youtubeVideoId seasons.episodes.externalVideoId seasons.episodes.episodeNumber')
+    // One catalogue query supplies both anime identification fields and the
+    // duplicate-reference map (previously this loaded the collection twice).
+    const animeDocs = await Anime.find({})
+      .select('animeId name seasons.seasonNumber availableLanguages seasons.episodes.provider seasons.episodes.youtubeVideoId seasons.episodes.externalVideoId seasons.episodes.episodeNumber')
       .lean();
-    for (const anime of allAnime) {
+    const refMap = new Map();
+    for (const anime of animeDocs) {
       for (const season of anime.seasons || []) {
         for (const episode of season.episodes || []) {
           const ref = episode.provider === 'facebook'
@@ -675,6 +774,9 @@ router.post('/playlist', ...adminOnly, rateLimit(60 * 1000, 20), async (req, res
           }
         }
       }
+    }
+    for (const video of result.videos) {
+      setCachedVideoMeta(video.provider || 'youtube', video.externalVideoId, video);
     }
     const videos = await Promise.all(result.videos.map(async (video) => ({
       ...video,
@@ -720,9 +822,36 @@ router.post('/import-batch', ...adminOnly, rateLimit(60 * 1000, 10), async (req,
     return res.status(400).json({ code: 'INVALID_BATCH', message: 'Send between 1 and 50 videos per batch import.' });
   }
   const results = [];
+  // Load the catalogue once for the whole batch instead of once per video.
+  // Keep the in-memory list in sync as episodes create or extend anime.
+  const context = { animeDocs: await loadAnimeDocs() };
   for (const item of items) {
     try {
-      const result = await performImportLogged(req.user, item || {}, 'playlist');
+      const result = await performImportLogged(req.user, item || {}, 'playlist', context);
+      if (result?.anime) {
+        const { anime } = result;
+        let doc = context.animeDocs.find((entry) => entry.animeId === anime.animeId);
+        if (!doc) {
+          doc = {
+            _id: anime._id,
+            animeId: anime.animeId,
+            name: anime.name,
+            seasons: [],
+            availableLanguages: [],
+          };
+          context.animeDocs.push(doc);
+        }
+        doc.name = anime.name || doc.name;
+        doc.seasons = doc.seasons || [];
+        for (const season of anime.seasons || []) {
+          if (!doc.seasons.some((entry) => entry.seasonNumber === season.seasonNumber)) {
+            doc.seasons.push({ seasonNumber: season.seasonNumber });
+          }
+        }
+        if (Array.isArray(anime.availableLanguages)) {
+          doc.availableLanguages = anime.availableLanguages;
+        }
+      }
       results.push({
         externalVideoId: item.externalVideoId || '',
         provider: item.provider || 'youtube',

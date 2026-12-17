@@ -1,5 +1,72 @@
 const AuthorizedChannel = require('../models/authorizedChannelModel');
 
+const EMBED_ONLY_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'youtu.be',
+  'www.youtu.be',
+  'youtube-nocookie.com',
+  'www.youtube-nocookie.com',
+  'facebook.com',
+  'www.facebook.com',
+  'm.facebook.com',
+  'web.facebook.com',
+  'fb.watch',
+  'vimeo.com',
+  'player.vimeo.com',
+  'dailymotion.com',
+  'www.dailymotion.com',
+  'tiktok.com',
+  'www.tiktok.com',
+  'instagram.com',
+  'www.instagram.com',
+  'twitter.com',
+  'x.com',
+  'twitch.tv',
+  'www.twitch.tv',
+]);
+
+const DIRECT_MEDIA_EXTENSIONS = new Set(['mp4', 'm4v', 'webm', 'ogv', 'ogg', 'm3u8']);
+
+function normalizeDirectVideoUrl(value, { allowExtensionless = true } = {}) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return '';
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return '';
+  if (EMBED_ONLY_HOSTS.has(parsed.hostname.toLowerCase())) return '';
+  const pathname = parsed.pathname.toLowerCase();
+  const extension = /\.([a-z0-9]+)$/.exec(pathname)?.[1] || '';
+  if (extension) {
+    return DIRECT_MEDIA_EXTENSIONS.has(extension) ? parsed.href : '';
+  }
+  if (!allowExtensionless) return '';
+  if (!pathname || pathname === '/') return '';
+  // Reject page-like endpoints; only direct stream URLs may omit an extension.
+  if (/^\/(embed|watch|player|video|videos|shorts|reel|reels)(\/|$)/.test(pathname)) return '';
+  return parsed.href;
+}
+
+function getDirectEpisodeUrl(episode) {
+  if (!episode) return '';
+  const candidates = [
+    episode.directVideoUrl,
+    episode.videoUrl,
+    episode.sourceUrl,
+    episode.episodeUrl,
+  ];
+  for (const candidate of candidates) {
+    const normalized = normalizeDirectVideoUrl(candidate, { allowExtensionless: true });
+    if (normalized) return normalized;
+  }
+  return '';
+}
+
 async function getAuthorizedChannelIds() {
   return AuthorizedChannel.distinct('channelId', {
     active: true,
@@ -33,6 +100,15 @@ function getApprovedEpisodeFilter(channelIds) {
           {
             provider: 'facebook',
             externalVideoId: { $exists: true, $nin: ['', null] },
+          },
+          {
+            provider: 'direct',
+            $or: [
+              { directVideoUrl: { $exists: true, $nin: ['', null] } },
+              { videoUrl: { $exists: true, $nin: ['', null] } },
+              { sourceUrl: { $exists: true, $nin: ['', null] } },
+              { episodeUrl: { $exists: true, $nin: ['', null] } },
+            ],
           },
         ],
       },
@@ -75,6 +151,11 @@ function isPublicEpisode(episode, authorizedChannelIds) {
       && episode.authorizationConfirmed === true
       && Boolean(episode.importedBy);
   }
+  if (provider === 'direct') {
+    return Boolean(getDirectEpisodeUrl(episode))
+      && episode.authorizationConfirmed === true
+      && Boolean(episode.importedBy);
+  }
 
   if (!episode.youtubeVideoId) return false;
   return authorizedChannelIds.has(episode.channelId)
@@ -97,7 +178,9 @@ function summarizeAnime(anime, authorizedChannelIds) {
           youtubeVideoId: episode.youtubeVideoId || '',
           provider: episode.provider || 'youtube',
           externalVideoId: episode.externalVideoId || episode.youtubeVideoId || '',
-          sourceUrl: episode.sourceUrl || '',
+          sourceUrl: (episode.provider === 'direct'
+            ? (getDirectEpisodeUrl(episode) || episode.sourceUrl)
+            : episode.sourceUrl) || '',
           embedReference: episode.embedReference || '',
           language: episode.language || '',
           thumbnailUrl: episode.thumbnailUrl || '',
@@ -148,6 +231,8 @@ module.exports = {
   getAuthorizedChannelIds,
   getApprovedEpisodeFilter,
   getPublishedAnimeFilter,
+  getDirectEpisodeUrl,
+  normalizeDirectVideoUrl,
   isPublicEpisode,
   summarizeAnime,
 };

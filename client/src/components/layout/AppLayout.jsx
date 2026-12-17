@@ -3,6 +3,7 @@ import { Outlet, useLocation } from 'react-router-dom';
 import Navbar from '../navbar/Navbar.jsx';
 import Sidebar from '../sidebar/Sidebar.jsx';
 import SiteFooter from '../footer/SiteFooter.jsx';
+import ErrorBoundary from '../ui/ErrorBoundary.jsx';
 
 const FOOTER_HIDDEN_PATHS = [/^\/watch(\/|$)/, /^\/admin(\/|$)/];
 
@@ -30,7 +31,12 @@ const AppLayout = () => {
       <Navbar onOpenMenu={() => setSidebarOpen(true)} />
       <Sidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} />
       <div className="zn-app-body">
-        <Outlet />
+        <ErrorBoundary
+          title="This page could not be displayed"
+          resetKey={`${location.pathname}${location.search}`}
+        >
+          <Outlet />
+        </ErrorBoundary>
         {showFooter ? <SiteFooter /> : null}
       </div>
     </div>

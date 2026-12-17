@@ -14,16 +14,23 @@ const episodeSchema = new mongoose.Schema({
   youtubeId: {
     type: String
   },
-  // Multi-provider playback (Video Importer). Legacy episodes are YouTube.
+  // Multi-provider playback (Video Importer / admin). Legacy episodes are YouTube.
   provider: {
     type: String,
-    enum: ['youtube', 'facebook'],
+    enum: ['youtube', 'facebook', 'direct'],
     default: 'youtube'
   },
   externalVideoId: {
     type: String
   },
   sourceUrl: {
+    type: String
+  },
+  // Direct-hosted / streamable media URL played by Zenova's HTML5 player.
+  videoUrl: {
+    type: String
+  },
+  directVideoUrl: {
     type: String
   },
   embedReference: {
@@ -321,6 +328,8 @@ animeSchema.index({ views: -1, name: 1 });
 animeSchema.index({ popularity: -1, views: -1, createdAt: -1 });
 animeSchema.index({ releaseYear: 1 });
 animeSchema.index({ genres: 1 });
+animeSchema.index({ genres: 1, popularity: -1, views: -1 });
+animeSchema.index({ publicationStatus: 1, genres: 1, popularity: -1 });
 animeSchema.index({ availabilityStatus: 1 });
 animeSchema.index({ status: 1 });
 

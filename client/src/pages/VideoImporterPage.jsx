@@ -69,14 +69,27 @@ function StatusChip({ status }) {
 
 async function importRequest(path, body) {
   const token = localStorage.getItem('zenova_token');
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify(body),
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 120000);
+  let response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (requestError) {
+    if (requestError?.name === 'AbortError') {
+      throw new Error('The importer request timed out. Check your connection and try again.');
+    }
+    throw new Error('Cannot reach the Zenova API. Check your connection and try again.');
+  } finally {
+    clearTimeout(timeoutId);
+  }
   const data = await response.json().catch(() => null);
   if (!response.ok) {
     const error = new Error(data?.message || `Request failed (${response.status})`);
@@ -87,6 +100,14 @@ async function importRequest(path, body) {
     throw error;
   }
   return data;
+}
+
+function parsePositiveInteger(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return null;
+  if (!/^\d+$/.test(raw)) return NaN;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed >= 1 ? parsed : NaN;
 }
 
 function watchPathFor(attempt) {
@@ -476,26 +497,35 @@ function VideoImporterPage() {
   }, []);
 
   useEffect(() => {
-    if (!preview?.identification) return;
-    const { seasonNumber, episodeNumber, animeTitle, language } = preview.identification;
-    // Only update manual fields if they are not already set via identification,
-    // but we need to ensure manual fields have values when identification is missing.
-    // We'll track which fields identification provided.
-    setManualSeasonNumber(seasonNumber != null ? String(seasonNumber) : manualSeasonNumber);
-    setManualEpisodeNumber(episodeNumber != null ? String(episodeNumber) : manualEpisodeNumber);
-    setManualAnimeTitle(animeTitle || manualAnimeTitle);
-    setManualLanguage(language || manualLanguage);
+    if (!preview) {
+      setManualSeasonNumber('');
+      setManualEpisodeNumber('');
+      setManualAnimeTitle('');
+      setManualLanguage('hi');
+      return;
+    }
+    const detected = preview.identification || {};
+    setManualSeasonNumber(detected.seasonNumber != null ? String(detected.seasonNumber) : '');
+    setManualEpisodeNumber(detected.episodeNumber != null ? String(detected.episodeNumber) : '');
+    setManualAnimeTitle(detected.animeTitle || detected.matchedAnime?.name || '');
+    setManualLanguage(LANGUAGE_OPTIONS.some(([code]) => code === detected.language) ? detected.language : 'hi');
   }, [preview]);
 
   const handleFetch = async (event) => {
     event.preventDefault();
+    if (fetching || importing) return;
+    const targetUrl = url.trim();
+    if (!targetUrl) {
+      setFetchError('Paste a YouTube or Facebook video URL first.');
+      return;
+    }
     setFetching(true);
     setFetchError('');
     setPreview(null);
     setImportError(null);
     setImportSuccess(null);
     try {
-      const data = await apiPost('/api/video-import/fetch', { url: url.trim() });
+      const data = await apiPost('/api/video-import/fetch', { url: targetUrl });
       setPreview(data);
     } catch (requestError) {
       setFetchError(requestError.message);
@@ -506,19 +536,43 @@ function VideoImporterPage() {
 
   const handleImport = async (event) => {
     event.preventDefault();
-    if (!preview?.video) return;
+    if (importing || fetching || !preview?.video) return;
+    const videoMeta = preview.video;
+    const animeTitle = manualAnimeTitle.trim();
+    const seasonNumber = parsePositiveInteger(manualSeasonNumber);
+    const episodeNumber = parsePositiveInteger(manualEpisodeNumber);
+    const language = LANGUAGE_OPTIONS.some(([code]) => code === manualLanguage) ? manualLanguage : '';
+
+    if (Number.isNaN(seasonNumber) || Number.isNaN(episodeNumber)) {
+      setImportError(new Error('Season and episode numbers must be positive whole numbers.'));
+      return;
+    }
+    if (videoMeta.provider === 'facebook') {
+      const missing = [
+        !animeTitle && 'anime',
+        seasonNumber == null && 'season',
+        episodeNumber == null && 'episode',
+        !language && 'language',
+      ].filter(Boolean);
+      if (missing.length) {
+        setImportError(new Error(`Facebook videos require the anime, season, episode number and language. Missing: ${missing.join(', ')}.`));
+        return;
+      }
+    }
+
     setImporting(true);
     setImportError(null);
     setImportSuccess(null);
     try {
       const result = await importRequest('/api/video-import/import', {
-        provider: preview.video.provider,
-        externalVideoId: preview.video.externalVideoId,
-        sourceUrl: preview.video.sourceUrl,
-        seasonNumber: identification?.seasonNumber != null ? identification.seasonNumber : manualSeasonNumber,
-        episodeNumber: identification?.episodeNumber != null ? identification.episodeNumber : manualEpisodeNumber,
-        animeTitle: identification?.animeTitle || manualAnimeTitle,
-        language: identification?.language || manualLanguage,
+        provider: videoMeta.provider,
+        externalVideoId: videoMeta.externalVideoId,
+        sourceUrl: videoMeta.sourceUrl,
+        animeTitle,
+        ...(seasonNumber != null ? { seasonNumber } : {}),
+        ...(episodeNumber != null ? { episodeNumber } : {}),
+        ...(language ? { language } : {}),
+        videoTitle: videoMeta.title || '',
       });
       setImportSuccess(result);
     } catch (requestError) {
@@ -530,6 +584,12 @@ function VideoImporterPage() {
 
   const handleFetchPlaylist = async (event) => {
     event.preventDefault();
+    if (playlistBusy || bulkBusy) return;
+    const targetUrl = playlistUrl.trim();
+    if (!targetUrl) {
+      setPlaylistError('Paste a YouTube playlist URL first.');
+      return;
+    }
     setPlaylistBusy(true);
     setPlaylistError('');
     setPlaylistData(null);
@@ -537,7 +597,7 @@ function VideoImporterPage() {
     setRowResults({});
     setBulkProgress('');
     try {
-      const data = await apiPost('/api/video-import/playlist', { url: playlistUrl.trim() });
+      const data = await apiPost('/api/video-import/playlist', { url: targetUrl });
       setPlaylistData(data);
       const edits = {};
       for (const video of data.videos || []) {
@@ -545,7 +605,7 @@ function VideoImporterPage() {
           selected: !video.duplicate,
           seasonNumber: video.identification?.seasonNumber ?? 1,
           episodeNumber: video.identification?.episodeNumber ?? '',
-          language: video.identification?.language && video.identification.language !== 'unknown'
+          language: LANGUAGE_OPTIONS.some(([code]) => code === video.identification?.language)
             ? video.identification.language
             : 'hi',
         };
@@ -563,7 +623,11 @@ function VideoImporterPage() {
   };
 
   const runBulkImport = async (onlyFailed = false) => {
-    if (!playlistData) return;
+    if (!playlistData || bulkBusy || playlistBusy) return;
+    if (!bulkConfirm.authorization || !bulkConfirm.identity || !bulkConfirm.content) {
+      setPlaylistError('Confirm source authorization, identity verification and content review before importing.');
+      return;
+    }
     const targets = playlistData.videos.filter((video) => {
       const edit = rowEdits[video.externalVideoId];
       if (!edit?.selected && !onlyFailed) return false;
@@ -574,37 +638,53 @@ function VideoImporterPage() {
       setPlaylistError(onlyFailed ? 'No failed rows to retry. Import selected videos first.' : 'Select at least one video to import.');
       return;
     }
+    const invalidTargets = [];
+    const prepared = targets.map((video) => {
+      const edit = rowEdits[video.externalVideoId] || {};
+      const seasonNumber = parsePositiveInteger(edit.seasonNumber);
+      const episodeNumber = parsePositiveInteger(edit.episodeNumber);
+      const language = LANGUAGE_OPTIONS.some(([code]) => code === edit.language) ? edit.language : 'hi';
+      if (seasonNumber == null || Number.isNaN(seasonNumber) || episodeNumber == null || Number.isNaN(episodeNumber)) {
+        invalidTargets.push(video.title || video.externalVideoId);
+      }
+      const matched = video.identification?.matchedAnime;
+      return {
+        provider: video.provider,
+        externalVideoId: video.externalVideoId,
+        sourceUrl: video.sourceUrl,
+        videoTitle: video.title,
+        animeId: matched?.animeId || undefined,
+        createAnime: !matched,
+        animeTitle: matched?.name || video.identification?.animeTitle || '',
+        seasonNumber,
+        episodeNumber,
+        episodeTitle: video.identification?.episodeTitle || '',
+        language,
+        description: video.description || '',
+        thumbnailUrl: video.thumbnailUrl || '',
+        authorizationConfirmed: bulkConfirm.authorization,
+        identityConfirmed: bulkConfirm.identity,
+        contentReviewed: bulkConfirm.content,
+        embedConfirmed: true,
+        confirmCreateSeason: true,
+      };
+    });
+    if (invalidTargets.length) {
+      setPlaylistError(`Enter valid season and episode numbers for: ${invalidTargets.slice(0, 3).join(', ')}${invalidTargets.length > 3 ? '…' : ''}`);
+      return;
+    }
     setBulkBusy(true);
     setPlaylistError('');
+    setBulkProgress(`Saving 0 of ${targets.length}…`);
     let done = 0;
+    let failedCount = 0;
     try {
-      for (let i = 0; i < targets.length; i += 10) {
-        const chunk = targets.slice(i, i + 10);
-        const items = chunk.map((video) => {
-          const edit = rowEdits[video.externalVideoId] || {};
-          const matched = video.identification?.matchedAnime;
-          return {
-            provider: video.provider,
-            externalVideoId: video.externalVideoId,
-            sourceUrl: video.sourceUrl,
-            videoTitle: video.title,
-            animeId: matched?.animeId || undefined,
-            createAnime: !matched,
-            animeTitle: matched?.name || video.identification?.animeTitle || '',
-            seasonNumber: Number(edit.seasonNumber),
-            episodeNumber: Number(edit.episodeNumber),
-            episodeTitle: video.identification?.episodeTitle || '',
-            language: edit.language || 'hi',
-            description: video.description || '',
-            thumbnailUrl: video.thumbnailUrl || '',
-            authorizationConfirmed: bulkConfirm.authorization,
-            identityConfirmed: bulkConfirm.identity,
-            contentReviewed: bulkConfirm.content,
-            embedConfirmed: true,
-            confirmCreateSeason: true,
-          };
-        });
-        const data = await importRequest('/api/video-import/import-batch', { items });
+      for (let i = 0; i < prepared.length; i += 10) {
+        const chunk = prepared.slice(i, i + 10);
+        const data = await importRequest('/api/video-import/import-batch', { items: chunk });
+        for (const result of data.results || []) {
+          if (result.status === 'FAILED') failedCount += 1;
+        }
         setRowResults((current) => {
           const next = { ...current };
           for (const result of data.results || []) {
@@ -613,11 +693,12 @@ function VideoImporterPage() {
           return next;
         });
         done += chunk.length;
-        setBulkProgress(`Imported ${done} of ${targets.length}…`);
+        setBulkProgress(`Saving ${done} of ${targets.length}…`);
       }
-      setBulkProgress(`Done — processed ${targets.length} video${targets.length === 1 ? '' : 's'}.`);
+      setBulkProgress(`Completed — saved ${Math.max(0, targets.length - failedCount)} of ${targets.length} video${targets.length === 1 ? '' : 's'}.`);
     } catch (requestError) {
       setPlaylistError(requestError.message);
+      setBulkProgress(done ? `Stopped after saving ${done} of ${targets.length}.` : 'Saving failed.');
     } finally {
       setBulkBusy(false);
     }
@@ -695,7 +776,7 @@ function VideoImporterPage() {
                 onChange={(e) => setUrl(e.target.value)}
                 required
               />
-              <button type="submit" className="zn-btn zn-btn-primary" disabled={fetching}>
+              <button type="submit" className="zn-btn zn-btn-primary" disabled={fetching || importing}>
                 <Search size={16} aria-hidden="true" /> {fetching ? 'Fetching…' : 'Fetch'}
               </button>
             </form>
@@ -715,9 +796,22 @@ function VideoImporterPage() {
                     <p className="zn-eyebrow">Step 2 — Automatic preview</p>
                     <h2>{video.title || 'Untitled video'}</h2>
                   </div>
-                  <span className="zn-badge zn-badge-soft">
-                    {video.provider === 'facebook' ? <Facebook size={14} aria-hidden="true" /> : <PlayCircle size={14} aria-hidden="true" />}
-                    {video.provider === 'facebook' ? ' Facebook' : ' YouTube'}
+                  <span className="zn-importer-config-badges">
+                    <span className="zn-badge zn-badge-soft">
+                      {video.provider === 'facebook' ? <Facebook size={14} aria-hidden="true" /> : <PlayCircle size={14} aria-hidden="true" />}
+                      {video.provider === 'facebook' ? ' Facebook' : ' YouTube'}
+                    </span>
+                    <span
+                      className={`zn-badge zn-badge-soft ${
+                        importSuccess
+                          ? 'zn-importer-status-success'
+                          : importing
+                            ? 'zn-importer-status-warn'
+                            : 'zn-badge-soft'
+                      }`}
+                    >
+                      {importSuccess ? 'Completed' : importing ? 'Saving…' : 'Ready to save'}
+                    </span>
                   </span>
                 </div>
 
@@ -876,13 +970,15 @@ function VideoImporterPage() {
                   <button
                     type="button"
                     className="zn-btn zn-btn-primary"
-                    disabled={importing}
+                    disabled={importing || fetching}
                     onClick={handleImport}
                   >
-                    <Download size={16} aria-hidden="true" /> {importing ? 'Adding to Zenova…' : 'ADD TO ZENOVA'}
+                    <Download size={16} aria-hidden="true" /> {importing ? 'Saving to Zenova…' : importSuccess ? 'SAVED' : 'ADD TO ZENOVA'}
                   </button>
                   <p className="zn-muted">
-                    Zenova will find or create the anime, season and episode records. Use the fields above if auto-detection failed.
+                    {importing
+                      ? 'Saving the anime, season and episode records…'
+                      : 'Fetching only reads metadata. Zenova saves the anime, season and episode records when you click Add to Zenova. Edit the fields above to override auto-detection.'}
                   </p>
                 </section>
               ) : null}
@@ -924,10 +1020,10 @@ function VideoImporterPage() {
               onChange={(e) => setPlaylistUrl(e.target.value)}
               required
             />
-            <button type="submit" className="zn-btn zn-btn-primary" disabled={playlistBusy}>
+            <button type="submit" className="zn-btn zn-btn-primary" disabled={playlistBusy || bulkBusy}>
               <Search size={16} aria-hidden="true" /> {playlistBusy ? 'Fetching…' : 'Fetch Playlist'}
             </button>
-            <button type="button" className="zn-btn zn-btn-secondary" disabled={playlistBusy || !playlistUrl.trim()} onClick={handleFetchPlaylist}>
+            <button type="button" className="zn-btn zn-btn-secondary" disabled={playlistBusy || bulkBusy || !playlistUrl.trim()} onClick={handleFetchPlaylist}>
               <RefreshCw size={15} aria-hidden="true" /> Refresh Results
             </button>
           </form>
@@ -952,16 +1048,19 @@ function VideoImporterPage() {
               ) : null}
 
               <div className="zn-importer-bulk-actions">
-                <button type="button" className="zn-btn zn-btn-secondary zn-btn-sm" onClick={() => setRowEdits((c) => Object.fromEntries(Object.entries(c).map(([k, v]) => [k, { ...v, selected: true }])))}>Select All</button>
-                <button type="button" className="zn-btn zn-btn-secondary zn-btn-sm" onClick={() => setRowEdits((c) => Object.fromEntries(Object.entries(c).map(([k, v]) => [k, { ...v, selected: false }])))}>Deselect All</button>
+                <button type="button" className="zn-btn zn-btn-secondary zn-btn-sm" disabled={bulkBusy} onClick={() => {
+                  const duplicateIds = new Set((playlistData.videos || []).filter((video) => video.duplicate).map((video) => video.externalVideoId));
+                  setRowEdits((c) => Object.fromEntries(Object.entries(c).map(([k, v]) => [k, { ...v, selected: !duplicateIds.has(k) }])));
+                }}>Select All</button>
+                <button type="button" className="zn-btn zn-btn-secondary zn-btn-sm" disabled={bulkBusy} onClick={() => setRowEdits((c) => Object.fromEntries(Object.entries(c).map(([k, v]) => [k, { ...v, selected: false }])))}>Deselect All</button>
                 <label className="zn-importer-inline-check">
-                  <input type="checkbox" checked={bulkConfirm.authorization} onChange={(e) => setBulkConfirm({ ...bulkConfirm, authorization: e.target.checked })} /> Source authorized
+                  <input type="checkbox" disabled={bulkBusy} checked={bulkConfirm.authorization} onChange={(e) => setBulkConfirm({ ...bulkConfirm, authorization: e.target.checked })} /> Source authorized
                 </label>
                 <label className="zn-importer-inline-check">
-                  <input type="checkbox" checked={bulkConfirm.identity} onChange={(e) => setBulkConfirm({ ...bulkConfirm, identity: e.target.checked })} /> Identities verified
+                  <input type="checkbox" disabled={bulkBusy} checked={bulkConfirm.identity} onChange={(e) => setBulkConfirm({ ...bulkConfirm, identity: e.target.checked })} /> Identities verified
                 </label>
                 <label className="zn-importer-inline-check">
-                  <input type="checkbox" checked={bulkConfirm.content} onChange={(e) => setBulkConfirm({ ...bulkConfirm, content: e.target.checked })} /> Content reviewed
+                  <input type="checkbox" disabled={bulkBusy} checked={bulkConfirm.content} onChange={(e) => setBulkConfirm({ ...bulkConfirm, content: e.target.checked })} /> Content reviewed
                 </label>
                 <button
                   type="button"
@@ -1008,8 +1107,8 @@ function VideoImporterPage() {
                               type="checkbox"
                               aria-label={`Select ${video.title}`}
                               checked={Boolean(edit.selected)}
-                              disabled={Boolean(video.duplicate)}
-                              onChange={(e) => updateRowEdit(video.externalVideoId, { selected: e.target.value })}
+                              disabled={Boolean(video.duplicate) || bulkBusy}
+                              onChange={(e) => updateRowEdit(video.externalVideoId, { selected: e.target.checked })}
                             />
                           </td>
                           <td>
@@ -1022,13 +1121,13 @@ function VideoImporterPage() {
                             </span>
                           </td>
                           <td>
-                            <input className="zn-input zn-importer-num" aria-label="Season number" type="number" min="1" value={edit.seasonNumber ?? ''} onChange={(e) => updateRowEdit(video.externalVideoId, { seasonNumber: e.target.value })} />
+                            <input className="zn-input zn-importer-num" aria-label="Season number" type="number" min="1" disabled={bulkBusy} value={edit.seasonNumber ?? ''} onChange={(e) => updateRowEdit(video.externalVideoId, { seasonNumber: e.target.value })} />
                           </td>
                           <td>
-                            <input className="zn-input zn-importer-num" aria-label="Episode number" type="number" min="1" value={edit.episodeNumber ?? ''} onChange={(e) => updateRowEdit(video.externalVideoId, { episodeNumber: e.target.value })} />
+                            <input className="zn-input zn-importer-num" aria-label="Episode number" type="number" min="1" disabled={bulkBusy} value={edit.episodeNumber ?? ''} onChange={(e) => updateRowEdit(video.externalVideoId, { episodeNumber: e.target.value })} />
                           </td>
                           <td>
-                            <select className="zn-input zn-importer-lang" aria-label="Language" value={edit.language || 'hi'} onChange={(e) => updateRowEdit(video.externalVideoId, { language: e.target.value })}>
+                            <select className="zn-input zn-importer-lang" aria-label="Language" disabled={bulkBusy} value={edit.language || 'hi'} onChange={(e) => updateRowEdit(video.externalVideoId, { language: e.target.value })}>
                               {LANGUAGE_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
                             </select>
                           </td>

@@ -100,7 +100,9 @@ const AnimeDetail = () => {
     const firstEpisodes = firstSeason?.episodes || [];
     const firstEpisodeWithLang = firstEpisodes.find((ep) => ep.language) || firstEpisodes[0];
     setActiveSeason(firstSeason?.seasonNumber ?? null);
-    setActiveEpisode(firstEpisodeWithLang?.episodeNumber ?? null);
+    setActiveEpisode(firstEpisodeWithLang
+      ? { seasonNumber: firstSeason.seasonNumber, episodeNumber: firstEpisodeWithLang.episodeNumber }
+      : null);
     setActiveLanguage(firstEpisodeWithLang?.language ?? null);
   }, [seasons]);
 
@@ -113,15 +115,25 @@ const AnimeDetail = () => {
   }, [episodes, activeLanguage]);
 
   const currentSeason = seasons.find((season) => season.seasonNumber === activeSeason) || seasons[0] || null;
-  const currentEpisode = currentSeason
-    ? filteredEpisodes.find(
-        (episode) => episode.episodeNumber === activeEpisode
-      ) || currentSeason.episodes[0]
-    : null;
+  const seasonEpisodes = currentSeason
+    ? filteredEpisodes.filter((episode) => episode.seasonNumber === currentSeason.seasonNumber)
+    : [];
+  const selectableSeasonEpisodes = seasonEpisodes.length ? seasonEpisodes : currentSeason?.episodes || [];
+  const currentEpisode = selectableSeasonEpisodes.find(
+    (episode) =>
+      episode.seasonNumber === activeEpisode?.seasonNumber
+      && episode.seasonNumber === currentSeason?.seasonNumber
+      && episode.episodeNumber === activeEpisode?.episodeNumber
+  ) || selectableSeasonEpisodes[0] || null;
+  const navigationEpisodes = currentEpisode && !filteredEpisodes.some(
+    (episode) =>
+      episode.seasonNumber === currentEpisode.seasonNumber
+      && episode.episodeNumber === currentEpisode.episodeNumber
+  ) ? episodes : filteredEpisodes;
   const currentIndex = currentEpisode
-    ? filteredEpisodes.findIndex(
+    ? navigationEpisodes.findIndex(
         (episode) =>
-          episode.seasonNumber === currentSeason?.seasonNumber
+          episode.seasonNumber === currentEpisode.seasonNumber
           && episode.episodeNumber === currentEpisode.episodeNumber
       )
     : -1;
@@ -129,14 +141,25 @@ const AnimeDetail = () => {
   const selectSeason = (seasonNumber) => {
     const season = seasons.find((item) => item.seasonNumber === seasonNumber);
     setActiveSeason(seasonNumber);
-    setActiveEpisode(season?.episodes?.[0]?.episodeNumber ?? null);
+    const episode = season?.episodes.find(
+      (item) => !activeLanguage || item.language === activeLanguage
+    ) || season?.episodes[0];
+    setActiveEpisode(episode
+      ? { seasonNumber: season.seasonNumber, episodeNumber: episode.episodeNumber }
+      : null);
   };
 
   const stepEpisode = (offset) => {
-    const target = episodes[currentIndex + offset];
+    const target = navigationEpisodes[currentIndex + offset];
     if (!target) return;
     setActiveSeason(target.seasonNumber);
-    setActiveEpisode(target.episodeNumber);
+    setActiveEpisode({ seasonNumber: target.seasonNumber, episodeNumber: target.episodeNumber });
+  };
+
+  const selectEpisode = (episode) => {
+    setActiveSeason(currentSeason.seasonNumber);
+    setActiveEpisode({ seasonNumber: currentSeason.seasonNumber, episodeNumber: episode.episodeNumber });
+    if (episode.language) setActiveLanguage(episode.language);
   };
 
   const toggleMyList = async () => {
@@ -171,12 +194,7 @@ const AnimeDetail = () => {
 
   const episodeCount = getEpisodeCount(anime);
   const seasonCount = getSeasonCount(anime);
-  const watchPath = currentEpisode
-    ? getWatchPath(anime.animeId, {
-        ...currentEpisode,
-        seasonNumber: currentSeason?.seasonNumber,
-      })
-    : null;
+  const watchPath = currentEpisode ? getWatchPath(anime.animeId, currentEpisode) : null;
 
   if (loading) {
     return (
@@ -365,10 +383,10 @@ const AnimeDetail = () => {
             <AnimePlayer
               episode={currentEpisode}
               animeTitle={anime.name}
-              seasonNumber={currentSeason?.seasonNumber}
+              seasonNumber={currentEpisode.seasonNumber}
               episodeNumber={currentEpisode.episodeNumber}
               onPrevEpisode={currentIndex > 0 ? () => stepEpisode(-1) : undefined}
-              onNextEpisode={currentIndex >= 0 && currentIndex < episodes.length - 1 ? () => stepEpisode(1) : undefined}
+              onNextEpisode={currentIndex >= 0 && currentIndex < navigationEpisodes.length - 1 ? () => stepEpisode(1) : undefined}
             />
 
             <div className="zn-season-bar">
@@ -396,13 +414,14 @@ const AnimeDetail = () => {
               </p>
               <div className="zn-episode-rail">
                 {currentSeason?.episodes.map((episode) => {
-                  const active = episode.episodeNumber === currentEpisode.episodeNumber;
+                  const active = episode.seasonNumber === currentEpisode.seasonNumber
+                    && episode.episodeNumber === currentEpisode.episodeNumber;
                   return (
                     <button
-                      key={episode.episodeNumber}
+                      key={`${episode.seasonNumber}-${episode.episodeNumber}`}
                       type="button"
                       className={`zn-episode-card${active ? ' is-active' : ''}`}
-                      onClick={() => setActiveEpisode(episode.episodeNumber)}
+                      onClick={() => selectEpisode(episode)}
                       aria-pressed={active}
                     >
                       <span className="zn-episode-thumb">

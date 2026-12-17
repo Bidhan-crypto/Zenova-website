@@ -57,4 +57,8 @@ const authorizedChannelSchema = new mongoose.Schema({
   },
 });
 
+// Supports the public catalogue authorization lookup (active, verified,
+// unexpired channels) without scanning the whole collection.
+authorizedChannelSchema.index({ active: 1, rightsVerificationStatus: 1, permissionExpiresAt: 1, channelId: 1 });
+
 module.exports = mongoose.model('AuthorizedChannel', authorizedChannelSchema);

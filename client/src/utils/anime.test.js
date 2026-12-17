@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  canPlay,
   formatWatchDate,
   getAnimeDescription,
   getBackdropUrl,
@@ -13,8 +14,10 @@ import {
   getPublicSeasons,
   getSeasonCount,
   getWatchPath,
+  hasPlayableEpisodeRef,
   languageLabel,
   languageLabels,
+  resolvePlaybackSource,
 } from './anime.js';
 
 const sampleAnime = {
@@ -115,7 +118,9 @@ test('poster and backdrop helpers pick real artwork fields in priority order', (
 test('getWatchPath builds episode URLs and rejects incomplete input', () => {
   assert.equal(getWatchPath('sample-anime', { seasonNumber: 2, episodeNumber: 5 }), '/watch/sample-anime/2/5');
   assert.equal(getWatchPath('sample-anime', { season: 1, episodeNumber: 3 }), '/watch/sample-anime/1/3');
+  assert.equal(getWatchPath('anime with spaces', { seasonNumber: '02', episodeNumber: '05' }), '/watch/anime%20with%20spaces/2/5');
   assert.equal(getWatchPath('sample-anime', { episodeNumber: 3 }), null);
+  assert.equal(getWatchPath('sample-anime', { seasonNumber: 1, episodeNumber: 0 }), null);
   assert.equal(getWatchPath('', { seasonNumber: 1, episodeNumber: 1 }), null);
   assert.equal(getWatchPath('sample-anime', null), null);
 });
@@ -199,4 +204,91 @@ test('getPublicSeasons keeps Facebook imports and drops reference-less episodes'
   const seasons = getPublicSeasons(anime);
   assert.equal(seasons.length, 1);
   assert.deepEqual(seasons[0].episodes.map((episode) => episode.episodeNumber), [2, 3]);
+});
+
+test('resolvePlaybackSource keeps YouTube and Facebook on their official embeds', () => {
+  const youtube = resolvePlaybackSource({ provider: 'youtube', youtubeVideoId: 'abc123XYZ_-' });
+  assert.equal(youtube.kind, 'youtube');
+  assert.match(youtube.embedUrl, /^https:\/\/www\.youtube\.com\/embed\/abc123XYZ_-/);
+  assert.equal(youtube.watchUrl, 'https://www.youtube.com/watch?v=abc123XYZ_-');
+
+  const fromUrl = resolvePlaybackSource({
+    provider: 'youtube',
+    sourceUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+  });
+  assert.equal(fromUrl.kind, 'youtube');
+  assert.equal(fromUrl.videoId, 'dQw4w9WgXcQ');
+
+  const missing = resolvePlaybackSource({ provider: 'youtube', sourceUrl: 'https://cdn.example.com/ep1.mp4' });
+  assert.equal(missing.kind, 'unsupported');
+
+  const facebook = resolvePlaybackSource({ provider: 'facebook', externalVideoId: '4811801012477628' });
+  assert.equal(facebook.kind, 'facebook');
+  assert.ok(facebook.embedUrl.startsWith('https://www.facebook.com/plugins/video.php?href='));
+  assert.ok(facebook.embedUrl.includes(encodeURIComponent('https://www.facebook.com/watch/?v=4811801012477628')));
+
+  const pluginReference = 'https://www.facebook.com/plugins/video.php?href=https%3A%2F%2Fwww.facebook.com%2Fwatch%2F%3Fv%3D123&show_text=false';
+  const fromReference = resolvePlaybackSource({
+    provider: 'facebook',
+    externalVideoId: '123',
+    embedReference: pluginReference,
+  });
+  assert.equal(fromReference.kind, 'facebook');
+  assert.equal(fromReference.embedUrl, pluginReference);
+
+  const invalidFacebook = resolvePlaybackSource({ provider: 'facebook', embedReference: 'https://evil.example/plugins/video.php' });
+  assert.equal(invalidFacebook.kind, 'unsupported');
+});
+
+test('resolvePlaybackSource sends only validated direct HTTPS media URLs to the HTML5 player', () => {
+  const mp4 = resolvePlaybackSource({
+    provider: 'direct',
+    videoUrl: 'https://media.example.com/videos/episode-1.mp4',
+  });
+  assert.deepEqual(mp4, {
+    kind: 'html5',
+    url: 'https://media.example.com/videos/episode-1.mp4',
+    mediaType: 'progressive',
+  });
+
+  const hls = resolvePlaybackSource({
+    provider: 'direct',
+    sourceUrl: 'https://media.example.com/live/playlist.m3u8',
+  });
+  assert.equal(hls.kind, 'html5');
+  assert.equal(hls.mediaType, 'hls');
+
+  const extensionless = resolvePlaybackSource({
+    provider: 'direct',
+    directVideoUrl: 'https://stream.example.com/stream/abc123',
+  });
+  assert.equal(extensionless.kind, 'html5');
+  assert.equal(extensionless.url, 'https://stream.example.com/stream/abc123');
+
+  const rejected = [
+    { provider: 'direct', videoUrl: 'http://media.example.com/episode-1.mp4' },
+    { provider: 'direct', videoUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+    { provider: 'direct', videoUrl: 'https://vimeo.com/123456' },
+    { provider: 'direct', videoUrl: 'https://media.example.com/embed/episode-1' },
+    { provider: 'direct', videoUrl: 'https://user:pass@media.example.com/episode-1.mp4' },
+    { provider: 'direct', videoUrl: 'https://media.example.com/episode-1.html' },
+    { provider: 'direct' },
+  ];
+  for (const episode of rejected) {
+    assert.equal(resolvePlaybackSource(episode).kind, 'unsupported', JSON.stringify(episode));
+  }
+
+  const legacy = resolvePlaybackSource({ videoUrl: 'https://media.example.com/legacy.webm' });
+  assert.equal(legacy.kind, 'html5');
+  assert.equal(legacy.mediaType, 'progressive');
+
+  const directEpisode = {
+    episodeNumber: 1,
+    provider: 'direct',
+    sourceUrl: 'https://media.example.com/episode-1.mp4',
+  };
+  assert.equal(canPlay(directEpisode), true);
+  assert.equal(hasPlayableEpisodeRef(directEpisode), true);
+  assert.equal(getPublicSeasons({ seasons: [{ seasonNumber: 1, episodes: [directEpisode] }] }).length, 1);
+  assert.equal(canPlay({ provider: 'direct', sourceUrl: 'javascript:alert(1)' }), false);
 });

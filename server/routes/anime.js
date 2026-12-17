@@ -3,7 +3,15 @@ const Anime = require('../models/animeModel');
 const auth = require('../middleware/auth');
 const { authorizeRoles } = require('../middleware/auth');
 const ExternalAnime = require('../models/externalAnimeModel');
-const { getAuthorizedChannelIds, getApprovedEpisodeFilter, getPublishedAnimeFilter, isPublicEpisode, summarizeAnime } = require('../services/publicCatalog');
+const {
+  getAuthorizedChannelIds,
+  getApprovedEpisodeFilter,
+  getPublishedAnimeFilter,
+  getDirectEpisodeUrl,
+  normalizeDirectVideoUrl,
+  isPublicEpisode,
+  summarizeAnime,
+} = require('../services/publicCatalog');
 const {
   searchExternal,
   getExternalByIdentifier,
@@ -468,9 +476,10 @@ router.get('/:animeId', async (req, res) => {
     detail.availability = availabilityPayload(availability);
 
     // Keep only public episodes in the seasons/episodes shown on the page.
+    const authorizedChannelSet = new Set(channelIds);
     detail.seasons = (detail.seasons || []).map((season) => ({
       ...season,
-      episodes: (season.episodes || []).filter((episode) => isPublicEpisode(episode, new Set(channelIds))),
+      episodes: (season.episodes || []).filter((episode) => isPublicEpisode(episode, authorizedChannelSet)),
     }));
 
     res.json(detail);
@@ -582,7 +591,7 @@ router.patch('/:animeId/seasons/:seasonNumber/episodes/:episodeNumber', ...admin
 // Change episode video URL (Admin can update, Superadmin can replace/delete)
 router.patch('/:animeId/seasons/:seasonNumber/episodes/:episodeNumber/video', ...adminOnly, async (req, res) => {
   try {
-    const { videoUrl, sourceUrl, provider, externalVideoId } = req.body || {};
+    const { videoUrl, directVideoUrl, sourceUrl, provider, externalVideoId } = req.body || {};
     const seasonNumber = Number(req.params.seasonNumber);
     const episodeNumber = Number(req.params.episodeNumber);
 
@@ -593,10 +602,36 @@ router.patch('/:animeId/seasons/:seasonNumber/episodes/:episodeNumber/video', ..
     const episode = season.episodes.find((item) => item.episodeNumber === episodeNumber);
     if (!episode) return res.status(404).json({ message: 'Episode not found.' });
 
-    episode.videoUrl = videoUrl || episode.videoUrl;
-    episode.sourceUrl = sourceUrl || episode.sourceUrl;
-    episode.provider = provider || episode.provider;
-    episode.externalVideoId = externalVideoId || episode.externalVideoId;
+    const nextProvider = provider
+      ? String(provider).trim().toLowerCase()
+      : String(episode.provider || 'youtube').toLowerCase();
+    if (!['youtube', 'facebook', 'direct'].includes(nextProvider)) {
+      return res.status(400).json({ message: 'provider must be youtube, facebook or direct.' });
+    }
+
+    if (nextProvider === 'direct') {
+      const candidate = directVideoUrl || videoUrl || sourceUrl
+        || getDirectEpisodeUrl(episode);
+      const validatedUrl = normalizeDirectVideoUrl(candidate, { allowExtensionless: true });
+      if (!validatedUrl) {
+        return res.status(400).json({
+          message: 'Direct videos need a supported HTTPS media URL (.mp4, .m4v, .webm, .ogv, .ogg, .m3u8 or a direct stream path).',
+        });
+      }
+      episode.provider = 'direct';
+      episode.videoUrl = validatedUrl;
+      episode.directVideoUrl = validatedUrl;
+      episode.sourceUrl = validatedUrl;
+      // Setting a direct stream URL is an explicit administrative action;
+      // record it so the public catalogue can admit this verified episode.
+      episode.authorizationConfirmed = true;
+      if (!episode.importedBy) episode.importedBy = req.user.id;
+    } else {
+      episode.videoUrl = videoUrl || episode.videoUrl;
+      episode.sourceUrl = sourceUrl || episode.sourceUrl;
+      episode.provider = nextProvider;
+      if (externalVideoId) episode.externalVideoId = externalVideoId;
+    }
 
     anime.markModified('seasons');
     await anime.save();

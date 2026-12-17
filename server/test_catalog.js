@@ -1,6 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { summarizeAnime } = require('./services/publicCatalog');
+const {
+  summarizeAnime,
+  isPublicEpisode,
+  getApprovedEpisodeFilter,
+  normalizeDirectVideoUrl,
+} = require('./services/publicCatalog');
 
 const AUTHORIZED_CHANNEL = 'authorized-channel';
 
@@ -127,4 +132,40 @@ test('summarizeAnime omits budget fields while keeping collection metadata', () 
     'views',
   ]);
   assert.equal(summary.seasons, undefined, 'full episode arrays are not sent to the homepage');
+});
+
+test('direct-stream episodes are public only when authorized and use a validated HTTPS media URL', () => {
+  const base = {
+    approved: true,
+    approvalStatus: 'approved',
+    verificationStatus: 'verified',
+    publicationStatus: 'published',
+    provider: 'direct',
+    sourceUrl: 'https://media.example.com/videos/episode-1.mp4',
+  };
+  assert.equal(isPublicEpisode({ ...base, authorizationConfirmed: true, importedBy: 'admin-id' }, new Set()), true);
+  assert.equal(isPublicEpisode(base, new Set()), false);
+  assert.equal(isPublicEpisode({ ...base, authorizationConfirmed: true, importedBy: 'admin-id', sourceUrl: 'http://media.example.com/ep1.mp4' }, new Set()), false);
+  assert.equal(isPublicEpisode({ ...base, authorizationConfirmed: true, importedBy: 'admin-id', sourceUrl: 'https://www.youtube.com/watch?v=abc' }, new Set()), false);
+
+  const filter = getApprovedEpisodeFilter([]);
+  const importerBranch = filter.$or.find((branch) => branch.authorizationConfirmed === true);
+  assert.ok(importerBranch.$or.some((branch) => branch.provider === 'direct'));
+
+  assert.equal(normalizeDirectVideoUrl('https://media.example.com/ep1.mp4'), 'https://media.example.com/ep1.mp4');
+  assert.equal(normalizeDirectVideoUrl('https://media.example.com/ep1.m3u8'), 'https://media.example.com/ep1.m3u8');
+  assert.equal(normalizeDirectVideoUrl('https://media.example.com/ep1.html'), '');
+  assert.equal(normalizeDirectVideoUrl('http://media.example.com/ep1.mp4'), '');
+
+  const summary = summarizeAnime({
+    animeId: 'direct-anime',
+    name: 'Direct Anime',
+    seasons: [{
+      seasonNumber: 1,
+      episodes: [{ ...base, episodeNumber: 1, videoUrl: base.sourceUrl, authorizationConfirmed: true, importedBy: 'admin-id' }],
+    }],
+  }, new Set());
+  assert.equal(summary.episodeCount, 1);
+  assert.equal(summary.firstEpisode.provider, 'direct');
+  assert.equal(summary.firstEpisode.sourceUrl, base.sourceUrl);
 });

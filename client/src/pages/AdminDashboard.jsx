@@ -21,12 +21,15 @@ const AdminDashboard = () => {
   const [discoveryDiagnostics, setDiscoveryDiagnostics] = useState(null);
   const [sourceAllowListConfigured, setSourceAllowListConfigured] = useState(false);
   const [animeForm, setAnimeForm] = useState({ animeId: '', name: '', description: '', posterUrl: '' });
-animeForm.name = '';
   const [discoveryForm, setDiscoveryForm] = useState({ animeName: '', animeId: '', seasonNumber: '', episodeNumber: '' });
   const [verification, setVerification] = useState({});
   const [editAnimeForm, setEditAnimeForm] = useState({ animeId: '', name: '', posterUrl: '', bannerUrl: '', description: '', genres: '' });
   const [editSeasonForm, setEditSeasonForm] = useState({ animeId: '', seasonNumber: '', episodeCount: '' });
-  const [editEpisodeForm, setEditEpisodeForm] = useState({ animeId: '', seasonNumber: '', episodeNumber: '', title: '', description: '' });
+  const emptyEpisodeForm = {
+    animeId: '', seasonNumber: '', episodeNumber: '', title: '', description: '',
+    videoUrl: '', sourceUrl: '', provider: 'youtube', externalVideoId: '',
+  };
+  const [editEpisodeForm, setEditEpisodeForm] = useState(emptyEpisodeForm);
   const [deleteConfirm, setDeleteConfirm] = useState({ type: '', target: null });
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -72,11 +75,18 @@ animeForm.name = '';
 
   const createAnime = async (event) => {
     event.preventDefault();
+    if (busy) return;
+    const animeId = animeForm.animeId.trim();
+    const name = animeForm.name.trim();
+    if (!animeId || !name) {
+      setError('Anime ID and name are required.');
+      return;
+    }
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      const result = await apiPost('/api/anime', animeForm);
+      const result = await apiPost('/api/anime', { ...animeForm, animeId, name });
       setAnimeForm({ animeId: '', name: '', description: '', posterUrl: '' });
       setNotice(result.message);
       await loadDashboard();
@@ -183,6 +193,10 @@ animeForm.name = '';
       episodeNumber: episode.episodeNumber,
       title: episode.title || '',
       description: episode.description || '',
+      videoUrl: episode.videoUrl || episode.directVideoUrl || episode.sourceUrl || episode.youtubeVideoId || '',
+      sourceUrl: episode.sourceUrl || episode.directVideoUrl || '',
+      provider: episode.provider || 'youtube',
+      externalVideoId: episode.externalVideoId || episode.youtubeVideoId || '',
     });
   };
 
@@ -198,7 +212,7 @@ animeForm.name = '';
         description,
       });
       setNotice('Episode updated.');
-      setEditEpisodeForm({ animeId: '', seasonNumber: '', episodeNumber: '', title: '', description: '' });
+      setEditEpisodeForm(emptyEpisodeForm);
       await loadDashboard();
     } catch (requestError) {
       setError(requestError.message);
@@ -237,32 +251,34 @@ animeForm.name = '';
   // ---- Episode Video URL Management ----
 
   const openEditEpisodeVideoForm = (anime, season, episode) => {
-    setEditEpisodeForm({
-      animeId: anime.animeId || '',
-      seasonNumber: season.seasonNumber,
-      episodeNumber: episode.episodeNumber,
-      title: episode.title || '',
-      description: episode.description || '',
-    });
-    // Pre-fill video fields from the episode if available via video model
-    // We'll just show the current video URL info
+    openEditEpisodeForm(anime, season, episode);
   };
 
   const saveEditEpisodeVideoForm = async (event) => {
     event.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      const { animeId, seasonNumber, episodeNumber, title, description } = editEpisodeForm;
-      await apiPatch(`/api/anime/${animeId}/seasons/${seasonNumber}/episodes/${episodeNumber}/video`, {
-        videoUrl: editEpisodeForm?.videoUrl || '',
-        sourceUrl: editEpisodeForm?.sourceUrl || '',
-        provider: editEpisodeForm?.provider || '',
-        externalVideoId: editEpisodeForm?.externalVideoId || '',
+      const { animeId, seasonNumber, episodeNumber, videoUrl, sourceUrl, provider, externalVideoId } = editEpisodeForm;
+      const nextProvider = (provider || 'youtube').trim().toLowerCase();
+      if (!['youtube', 'facebook', 'direct'].includes(nextProvider)) {
+        setError('Provider must be youtube, facebook or direct.');
+        return;
+      }
+      if (nextProvider === 'direct' && !String(videoUrl || sourceUrl || '').trim()) {
+        setError('Enter an HTTPS direct video URL (.mp4, .webm, .m3u8, etc.).');
+        return;
+      }
+      await apiPatch(`/api/anime/${encodeURIComponent(animeId)}/seasons/${seasonNumber}/episodes/${episodeNumber}/video`, {
+        videoUrl: String(videoUrl || '').trim(),
+        sourceUrl: String(sourceUrl || '').trim(),
+        provider: nextProvider,
+        externalVideoId: String(externalVideoId || '').trim(),
       });
       setNotice('Episode video URL updated.');
-      setEditEpisodeForm({ animeId: '', seasonNumber: '', episodeNumber: '', title: '', description: '' });
+      setEditEpisodeForm(emptyEpisodeForm);
       await loadDashboard();
     } catch (requestError) {
       setError(requestError.message);
@@ -327,6 +343,45 @@ animeForm.name = '';
 
         {/* Anime Collections Sub-section */}
         <div className="zn-importer-config-grid">
+          <div className="zn-importer-config-card">
+            <h3>Add a new anime</h3>
+            <form onSubmit={createAnime} className="zn-admin-form">
+              <input
+                aria-label="Anime ID"
+                placeholder="Anime ID (e.g. naruto)"
+                value={animeForm.animeId}
+                onChange={(event) => setAnimeForm({ ...animeForm, animeId: event.target.value })}
+                className="zn-input"
+                required
+              />
+              <input
+                aria-label="Anime name"
+                placeholder="Anime name"
+                value={animeForm.name}
+                onChange={(event) => setAnimeForm({ ...animeForm, name: event.target.value })}
+                className="zn-input"
+                required
+              />
+              <input
+                aria-label="Anime description"
+                placeholder="Short description (optional)"
+                value={animeForm.description}
+                onChange={(event) => setAnimeForm({ ...animeForm, description: event.target.value })}
+                className="zn-input"
+              />
+              <input
+                aria-label="Anime poster URL"
+                placeholder="Poster image URL (optional)"
+                value={animeForm.posterUrl}
+                onChange={(event) => setAnimeForm({ ...animeForm, posterUrl: event.target.value })}
+                className="zn-input"
+              />
+              <button type="submit" disabled={busy} className="zn-btn zn-btn-primary">
+                <Plus size={14} aria-hidden="true" /> Add anime
+              </button>
+            </form>
+          </div>
+
           <div className="zn-importer-config-card">
             <h3>Anime Collections</h3>
             <select
@@ -448,12 +503,25 @@ animeForm.name = '';
               {/* Episode video URL form */}
               <hr className="zn-admin-hr" />
               <h4>Episode Video URL</h4>
-              <p>Current video URL: {editEpisodeForm.videoUrl || 'Not set'}</p>
+              <p>
+                Current video URL: {editEpisodeForm.videoUrl || 'Not set'}
+                {' · '}
+                Uses the official YouTube/Facebook embed, or Zenova&apos;s HTML5 player for authorized direct streams.
+              </p>
               <form onSubmit={saveEditEpisodeVideoForm} className="zn-admin-form">
-                <input aria-label="Video URL" placeholder="Paste YouTube or supported video URL" value={editEpisodeForm.videoUrl || ''} onChange={(e) => setEditEpisodeForm({ ...editEpisodeForm, videoUrl: e.target.value })} className="zn-input" />
+                <select
+                  aria-label="Video provider"
+                  value={editEpisodeForm.provider || 'youtube'}
+                  onChange={(e) => setEditEpisodeForm({ ...editEpisodeForm, provider: e.target.value })}
+                  className="zn-input"
+                >
+                  <option value="youtube">YouTube (official embed)</option>
+                  <option value="facebook">Facebook (official embed)</option>
+                  <option value="direct">Direct stream (Zenova HTML5 player)</option>
+                </select>
+                <input aria-label="Video URL" placeholder="YouTube/Facebook page URL, or direct HTTPS .mp4/.webm/.m3u8 URL" value={editEpisodeForm.videoUrl || ''} onChange={(e) => setEditEpisodeForm({ ...editEpisodeForm, videoUrl: e.target.value })} className="zn-input" />
                 <input aria-label="Source URL" placeholder="Source URL (optional)" value={editEpisodeForm.sourceUrl || ''} onChange={(e) => setEditEpisodeForm({ ...editEpisodeForm, sourceUrl: e.target.value })} className="zn-input" />
-                <input aria-label="Provider (youtube/facebook)" placeholder="youtube or facebook" value={editEpisodeForm.provider || ''} onChange={(e) => setEditEpisodeForm({ ...editEpisodeForm, provider: e.target.value })} className="zn-input" />
-                <input aria-label="External Video ID" placeholder="External video ID" value={editEpisodeForm.externalVideoId || ''} onChange={(e) => setEditEpisodeForm({ ...editEpisodeForm, externalVideoId: e.target.value })} className="zn-input" />
+                <input aria-label="External Video ID" placeholder="YouTube/Facebook video ID (optional)" value={editEpisodeForm.externalVideoId || ''} onChange={(e) => setEditEpisodeForm({ ...editEpisodeForm, externalVideoId: e.target.value })} className="zn-input" />
                 <button type="submit" disabled={busy} className="zn-btn zn-btn-primary">Update video URL</button>
               </form>
 

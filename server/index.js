@@ -16,28 +16,54 @@ require('./models/catalogSyncModel');
 const app = express();
 
 // Simple gzip/deflate compression for compressible responses.
-// Keeps payloads small for users on slow connections without adding a dependency.
+// Uses asynchronous zlib so compressing large catalogue responses never
+// blocks the Node.js event loop. Keeps payloads small without adding a dependency.
 function compress(req, res, next) {
   const send = res.send;
+  let compressionPending = false;
+
   res.send = function (body) {
+    if (compressionPending) return this;
     const type = res.get('Content-Type') || '';
     const compressible =
       /^(application\/json|application\/javascript|text\/css|text\/html|text\/plain|image\/svg\+xml)/.test(
         type,
       );
-    if (compressible && Buffer.isBuffer(body) && body.length > 512) {
+    const hasBody = typeof body === 'string' || Buffer.isBuffer(body);
+    const raw = hasBody
+      ? (Buffer.isBuffer(body) ? body : Buffer.from(body))
+      : null;
+
+    if (
+      compressible
+      && raw
+      && raw.length > 512
+      && !res.get('Content-Encoding')
+      && req.method !== 'HEAD'
+    ) {
       const encoding = (req.headers['accept-encoding'] || '').toLowerCase();
-      if (encoding.includes('br')) {
-        res.set('Content-Encoding', 'br');
-        return send.call(this, zlib.brotliCompressSync(body));
-      }
-      if (encoding.includes('gzip')) {
-        res.set('Content-Encoding', 'gzip');
-        return send.call(this, zlib.gzipSync(body));
-      }
-      if (encoding.includes('deflate')) {
-        res.set('Content-Encoding', 'deflate');
-        return send.call(this, zlib.deflateSync(body));
+      const method = encoding.includes('br')
+        ? 'brotliCompress'
+        : encoding.includes('gzip')
+          ? 'gzip'
+          : encoding.includes('deflate')
+            ? 'deflate'
+            : null;
+      const headerValue = method === 'brotliCompress' ? 'br' : method;
+      if (method) {
+        compressionPending = true;
+        res.set('Content-Encoding', headerValue);
+        res.set('Vary', 'Accept-Encoding');
+        res.removeHeader('Content-Length');
+        zlib[method](raw, (error, compressed) => {
+          compressionPending = false;
+          if (error) {
+            res.removeHeader('Content-Encoding');
+            return send.call(res, body);
+          }
+          return send.call(res, compressed);
+        });
+        return this;
       }
     }
     return send.call(this, body);
@@ -62,7 +88,8 @@ app.use(cors({
     return callback(new Error('Origin is not allowed by CORS'));
   },
 }));
-app.use(express.json());
+// Batch import and catalogue payloads can exceed Express's default 100kb limit.
+app.use(express.json({ limit: '1mb' }));
 
 // Request log: method + path only. The query string is omitted on purpose so
 // that API keys or other secrets in a URL are never written to the console.
@@ -73,23 +100,33 @@ app.use((req, res, next) => {
   next();
 });
 
-// Cache-control: public endpoints may be cached briefly by shared caches;
-// anything under /api/users or /api/admin contains private data and must not
-// be stored by shared caches.
+// Cache-control: only unauthenticated public catalogue reads are cacheable by
+// shared caches. Admin, importer, discovery and per-user responses (including
+// authenticated catalogue requests) must never be stored by proxies or the
+// browser's shared HTTP cache.
+function isPublicCacheableApiRequest(req) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  if (req.headers.authorization) return false;
+  const path = req.path;
+  if (!path.startsWith('/api/anime')) return false;
+  if (path === '/api/anime/admin' || path.startsWith('/api/anime/admin/')) return false;
+  return true;
+}
+
 app.use((req, res, next) => {
+  if (!req.path.startsWith('/api/')) return next();
   const originalSend = res.send;
   res.send = function (body) {
-    const path = req.path;
-    const isPrivate = path.startsWith('/api/users') || path.startsWith('/api/admin');
-    const isPublicApi = path.startsWith('/api/anime') || path.startsWith('/api/videos');
-
     if (!res.get('Cache-Control')) {
-      if (isPrivate) {
-        res.set('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-      } else if (isPublicApi) {
-        // Public catalogue/search/video responses are safe to cache briefly.
-        res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
-      }
+      const isPublicSuccess = isPublicCacheableApiRequest(req)
+        && res.statusCode >= 200
+        && res.statusCode < 400;
+      res.set(
+        'Cache-Control',
+        isPublicSuccess
+          ? 'public, max-age=60, stale-while-revalidate=120'
+          : 'private, no-store, no-cache, must-revalidate',
+      );
     }
     return originalSend.call(this, body);
   };
@@ -151,7 +188,22 @@ app.use((req, res, next) => {
 // Error handling middleware
 app.use((err, req, res, next) => {
   console.error(`${req.method} ${req.path}: ${err.message}`);
-  res.status(500).json({ message: 'Something went wrong!' });
+  if (res.headersSent) return next(err);
+  if (req.path.startsWith('/api/')) {
+    res.set('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  }
+  if (err?.type === 'entity.too.large') {
+    return res.status(413).json({ message: 'Request body is too large.' });
+  }
+  if (err?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+    return res.status(400).json({ message: 'Request body contains invalid JSON.' });
+  }
+  const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600
+    ? err.status
+    : 500;
+  return res.status(status).json({
+    message: status === 500 ? 'Something went wrong!' : (err.message || 'Request failed.'),
+  });
 });
 
 const PORT = process.env.PORT || 5000;

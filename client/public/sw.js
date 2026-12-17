@@ -3,7 +3,15 @@ const SHELL_URLS = [
   '/',
   '/offline.html',
   '/manifest.webmanifest',
+  '/icons/zenova-48.png',
+  '/icons/zenova-72.png',
+  '/icons/zenova-96.png',
+  '/icons/zenova-128.png',
+  '/icons/zenova-144.png',
+  '/icons/zenova-152.png',
   '/icons/zenova-192.png',
+  '/icons/zenova-256.png',
+  '/icons/zenova-384.png',
   '/icons/zenova-512.png',
   '/icons/zenova-maskable-192.png',
   '/icons/zenova-maskable-512.png',
@@ -12,11 +20,20 @@ const SHELL_URLS = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_URLS))
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    // Precache each URL independently so one missing optional asset never
+    // aborts the whole service worker installation.
+    await Promise.all(SHELL_URLS.map(async (url) => {
+      try {
+        const response = await fetch(url, { cache: 'reload' });
+        if (response.ok) await cache.put(url, response);
+      } catch (error) {
+        console.warn('Zenova could not precache', url, error);
+      }
+    }));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (event) => {
@@ -58,22 +75,37 @@ self.addEventListener('fetch', (event) => {
 
   if (request.mode === 'navigate') {
     event.respondWith((async () => {
+      const cache = await caches.open(CACHE_NAME);
       try {
         const response = await fetch(request);
-        if (response.ok && url.pathname === '/' && !url.search) {
-          const cache = await caches.open(CACHE_NAME);
+        const contentType = response.headers.get('content-type') || '';
+        if (response.ok && contentType.includes('text/html')) {
           try {
+            // Every SPA route serves the same app shell, so keep the latest
+            // shell cached for offline and 404 fallback navigation.
             await cache.put('/', response.clone());
           } catch (error) {
             console.warn('Zenova could not refresh its offline app shell:', error);
           }
+          return response;
+        }
+        if (response.status === 404) {
+          // If a static host lacks the SPA rewrite, still boot the cached
+          // app shell for client-side routes such as /admin/discovery.
+          const cachedShell = await cache.match('/', { ignoreVary: true });
+          if (cachedShell) return cachedShell;
         }
         return response;
       } catch {
-        const cachedShell = url.pathname === '/' && !url.search
-          ? await caches.match('/', { ignoreVary: true })
-          : null;
-        return cachedShell || await caches.match('/offline.html', { ignoreVary: true });
+        // Any SPA route can fall back to the cached app shell so internal
+        // routes still boot offline instead of showing a blank page.
+        const cachedShell = await cache.match('/', { ignoreVary: true });
+        if (cachedShell) return cachedShell;
+        const offline = await cache.match('/offline.html', { ignoreVary: true });
+        return offline || new Response('Zenova is offline.', {
+          status: 503,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        });
       }
     })());
     return;
