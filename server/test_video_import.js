@@ -17,6 +17,23 @@ const {
   getApprovedEpisodeFilter,
 } = require('./services/publicCatalog');
 
+test('external watch URLs require an administrator-authorized embed domain', () => {
+  const previous = process.env.ZENOVA_EXTERNAL_EMBED_DOMINS;
+  delete process.env.ZENOVA_EXTERNAL_EMBED_DOMINS;
+  assert.throws(
+    () => parseVideoUrl('https://whiteanime.cc/watch/1odl-rent-a-girlfriend?ep=1'),
+    (error) => error.code === 'EXTERNAL_SOURCE_NOT_AUTHORIZED'
+  );
+
+  process.env.ZENOVA_EXTERNAL_EMBED_DOMINS = 'whiteanime.cc';
+  const parsed = parseVideoUrl('https://whiteanime.cc/watch/1odl-rent-a-girlfriend?ep=1');
+  assert.equal(parsed.provider, 'external');
+  assert.equal(parsed.sourceDomain, 'whiteanime.cc');
+  assert.equal(parsed.kind, 'watch');
+  if (previous === undefined) delete process.env.ZENOVA_EXTERNAL_EMBED_DOMINS;
+  else process.env.ZENOVA_EXTERNAL_EMBED_DOMINS = previous;
+});
+
 test('parses all supported YouTube URL forms and keeps playlist ids separate', () => {
   assert.equal(parseVideoUrl('https://www.youtube.com/watch?v=0sOvKASEtPo&si=abc').externalVideoId, '0sOvKASEtPo');
   assert.equal(parseVideoUrl('https://youtu.be/0sOvKASEtPo?si=PBn-TY6J85_9aLuv').externalVideoId, '0sOvKASEtPo');
@@ -67,7 +84,7 @@ test('rejects unsupported, malformed and SSRF-style URLs', () => {
     'https://www.facebook.com/SomePage/posts/123456',
   ];
   for (const value of rejected) {
-    assert.throws(() => parseVideoUrl(value), (error) => error.status === 400, `expected rejection: ${value}`);
+    assert.throws(() => parseVideoUrl(value), (error) => [400, 409].includes(error.status), `expected rejection: ${value}`);
   }
 });
 
@@ -384,7 +401,9 @@ test('importer routes enforce roles and import a confirmed YouTube episode exact
   global.fetch = async (url, options) => {
     const text = String(url);
     if (text.includes('googleapis.com/youtube/v3/videos')) {
-      return { ok: true, json: async () => ({ items: [youtubeVideoItem(importedVideoId, 'Naruto Episode 15 Hindi Dubbed')] }) };
+      const requestedId = new URL(text).searchParams.get('id') || importedVideoId;
+      const title = requestedId === 'manualTitle1' ? 'Random Highlights Video' : 'Naruto Episode 15 Hindi Dubbed';
+      return { ok: true, json: async () => ({ items: [youtubeVideoItem(requestedId, title)] }) };
     }
     if (text.startsWith('https://graph.facebook.com/')) {
       const videoId = /v%3D(\d+)/.exec(text)?.[1];
@@ -497,6 +516,31 @@ test('importer routes enforce roles and import a confirmed YouTube episode exact
     const facebookDuplicateBody = await facebookDuplicate.json();
     assert.equal(facebookDuplicate.status, 409);
     assert.equal(facebookDuplicateBody.code, 'DUPLICATE');
+
+    // Manual anime-title override that resolves to an existing title matched
+    // against the lean catalogue list must hydrate the Mongoose document
+    // before adding the episode.
+    const manualTitleImport = await fetch(`${base}/api/video-import/import`, {
+      method: 'POST',
+      headers: headers('admin-1'),
+      body: JSON.stringify({
+        provider: 'youtube',
+        externalVideoId: 'manualTitle1',
+        sourceUrl: 'https://www.youtube.com/watch?v=manualTitle1',
+        animeTitle: 'Naruto',
+        seasonNumber: 1,
+        episodeNumber: 17,
+        language: 'hi',
+        authorizationConfirmed: true,
+        identityConfirmed: true,
+        contentReviewed: true,
+      }),
+    });
+    const manualTitleBody = await manualTitleImport.json();
+    assert.equal(manualTitleImport.status, 201);
+    assert.equal(manualTitleBody.watchPath, '/watch/naruto-abc123/1/17');
+    assert.equal(fakeAnime.seasons[0].episodes.length, 3);
+    assert.equal(fakeAnime.seasons[0].episodes[2].youtubeVideoId, 'manualTitle1');
 
     selectedUser = { _id: 'admin-1', username: 'test-admin', email: 'admin@example.com', role: 'ADMIN' };
     const sourcesDenied = await fetch(`${base}/api/video-import/sources`, { headers: headers('admin-1') });

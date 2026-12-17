@@ -18,6 +18,7 @@ const {
   detectLanguageFromTitle,
   parseYouTubeDuration,
 } = require('./youtube');
+const crypto = require('node:crypto');
 const {
   matchAnimeTitle,
   matchAnimeMentionedInMetadata,
@@ -37,6 +38,21 @@ const YOUTUBE_HOSTS = new Set([
 const FACEBOOK_HOSTS = new Set([
   'facebook.com', 'www.facebook.com', 'm.facebook.com', 'web.facebook.com', 'fb.watch',
 ]);
+
+function configuredExternalEmbedHosts() {
+  return new Set(
+    String(process.env.ZENOVA_EXTERNAL_EMBED_DOMINS || '')
+      .split(',')
+      .map((host) => host.trim().toLowerCase())
+      .filter((host) => /^[a-z0-9.-]+$/.test(host))
+  );
+}
+
+function externalHostMatches(host, allowlist) {
+  return allowlist.has(host) || Array.from(allowlist).some((allowed) =>
+    allowed.startsWith('.') && (host === allowed.slice(1) || host.endsWith(allowed))
+  );
+}
 
 function importError(status, code, message) {
   const error = new Error(message);
@@ -99,6 +115,26 @@ function parseVideoUrl(rawInput) {
     return parseFacebookUrl(url, host);
   }
 
+  if (url.protocol === 'https:' && host) {
+    const externalAllowlist = configuredExternalEmbedHosts();
+    if (externalHostMatches(host, externalAllowlist)) {
+      return {
+        provider: 'external',
+        kind: 'watch',
+        externalVideoId: crypto.createHash('sha256').update(url.href).digest('hex').slice(0, 32),
+        sourceUrl: url.href,
+        sourceDomain: host,
+      };
+    }
+    if (externalAllowlist.size === 0) {
+      throw importError(
+        409,
+        'EXTERNAL_SOURCE_NOT_AUTHORIZED',
+        'External watch pages require an administrator-approved embed/integration domain. Set ZENOVA_EXTERNAL_EMBED_DOMINS and confirm provider embedding terms before importing.'
+      );
+    }
+  }
+
   throw importError(
     400,
     'UNSUPPORTED_PLATFORM',
@@ -159,7 +195,11 @@ function facebookEmbedReference(sourceUrl) {
 }
 
 function videoKeyFor(provider, externalVideoId) {
-  return provider === 'facebook' ? `facebook:${externalVideoId}` : externalVideoId;
+  return provider === 'facebook'
+    ? `facebook:${externalVideoId}`
+    : provider === 'external'
+      ? `external:${externalVideoId}`
+      : externalVideoId;
 }
 
 function requireYouTubeKey() {
@@ -607,12 +647,114 @@ async function fetchFacebookVideo(parsed) {
   };
 }
 
+async function fetchExternalWatch(parsed) {
+  const allowlist = configuredExternalEmbedHosts();
+  const sourceUrl = new URL(parsed.sourceUrl);
+  if (!externalHostMatches(sourceUrl.hostname.toLowerCase(), allowlist)) {
+    throw importError(
+      409,
+      'EXTERNAL_SOURCE_NOT_AUTHORIZED',
+      `Embedding is not authorized for ${sourceUrl.hostname}. Configure ZENOVA_EXTERNAL_EMBED_DOMINS only for domains you have permission to integrate.`
+    );
+  }
+
+  let response;
+  try {
+    response = await fetch(sourceUrl.href, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000),
+      headers: {
+        accept: 'text/html,application/xhtml+xml',
+        'user-agent': 'Zenova-Server/1.0 (+authorized-embed-preview)',
+      },
+    });
+  } catch (error) {
+    throw importError(502, 'EXTERNAL_SOURCE_UNREACHABLE', `The external watch page could not be accessed: ${sanitizeText(error.message, 160)}`);
+  }
+
+  if (response.status >= 300 && response.status < 400) {
+    throw importError(409, 'EXTERNAL_SOURCE_REDIRECT', 'The external watch page redirects; only directly authorized HTTPS watch URLs can be imported.');
+  }
+  if ([401, 403, 404, 410].includes(response.status)) {
+    throw importError(409, 'VIDEO_UNAVAILABLE', `The external watch page is unavailable (HTTP ${response.status}) and cannot be embedded.`);
+  }
+  if (!response.ok) {
+    throw importError(502, 'EXTERNAL_SOURCE_ERROR', `The external watch page returned HTTP ${response.status}.`);
+  }
+
+  const xFrameOptions = String(response.headers.get('x-frame-options') || '').toLowerCase();
+  const csp = String(response.headers.get('content-security-policy') || '').toLowerCase();
+  const frameAncestors = csp.match(/frame-ancestors\s+([^;]+)/)?.[1]?.trim() || '';
+  const blocksFrame =
+    ['deny', 'sameorigin'].includes(xFrameOptions)
+    || (frameAncestors && !frameAncestors.includes('*') && !frameAncestors.includes('https:'));
+
+  let html = '';
+  try {
+    html = (await response.text()).slice(0, 500000);
+  } catch {
+    html = '';
+  }
+
+  const metaTag = (property) => {
+    const escaped = property.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match =
+      new RegExp(`<meta[^>]+(?:property|name)=["']${escaped}["'][^>]+content=["']([^"']+)["']`, 'i').exec(html)
+      || new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${escaped}["']`, 'i').exec(html);
+    return sanitizeText(match?.[1] || '', 300);
+  };
+  const htmlTitle = sanitizeText((/<title[^>]*>([^<]+)<\/title>/i.exec(html)?.[1] || '').replace(/&[^;]+;/g, ' ').trim(), 300);
+  const title = metaTag('og:title') || htmlTitle || sourceUrl.hostname;
+  const description = metaTag('og:description') || metaTag('description');
+  const thumbnailUrl = metaTag('og:image');
+
+  const episodeParam = sourceUrl.searchParams.get('ep') || '';
+  const episodeMatch = /(?:episode|ep)[=\-/:_ ]*(\d+)/i.exec(`${sourceUrl.pathname}?${sourceUrl.searchParams}${title}`);
+  const episodeNumber = Number(episodeParam) || Number(episodeMatch?.[1]) || null;
+  const seasonMatch = /(?:season|s)[=\-/:_ ]*(\d+)/i.exec(`${sourceUrl.pathname} ${title}`);
+  const seasonNumber = Number(seasonMatch?.[1]) || 1;
+  const animeMeta = extractAnimeMetadata({ title, description });
+
+  return {
+    provider: 'external',
+    kind: 'watch',
+    externalVideoId: parsed.externalVideoId,
+    videoKey: `external:${parsed.externalVideoId}`,
+    title,
+    description,
+    thumbnailUrl: /^https:\/\//i.test(thumbnailUrl) ? thumbnailUrl : '',
+    durationSeconds: 0,
+    durationStr: '',
+    publishedAt: null,
+    sourceUrl: sourceUrl.href,
+    embedReference: blocksFrame ? '' : sourceUrl.href,
+    sourceDomain: sourceUrl.hostname.toLowerCase(),
+    embeddable: !blocksFrame,
+    playbackStatus: blocksFrame ? 'unavailable' : 'available',
+    playbackReason: blocksFrame
+      ? 'The provider blocks iframe embedding. Zenova cannot bypass or circumvent this restriction.'
+      : '',
+    metadataStatus: title !== sourceUrl.hostname ? 'ok' : 'partial',
+    missingMetadataFields: [],
+    language: animeMeta.language || 'unknown',
+    animeTitle: animeMeta.animeTitle || '',
+    identificationHints: {
+      seasonNumber,
+      episodeNumber,
+      episodeTitle: '',
+    },
+  };
+}
+
 async function identifyAnime(
-  { title = '', description = '', channelTitle = '', playlistTitle = '' },
+  { title = '', description = '', channelTitle = '', playlistTitle = '', animeTitle = '', identificationHints = {} },
   animeDocs = [],
   { allowDefaultSeason = true, allowExternalAnimeLookup = true } = {}
 ) {
   const metadata = extractAnimeMetadata({ title, description, playlistTitle, channelTitle });
+  if (animeTitle) metadata.animeTitle = animeTitle;
+  if (identificationHints.seasonNumber) metadata.seasonNumber = identificationHints.seasonNumber;
+  if (identificationHints.episodeNumber) metadata.episodeNumber = identificationHints.episodeNumber;
   let match = metadata.animeTitle
     ? matchAnimeTitle(metadata.animeTitle, animeDocs)
     : { anime: null, fuzzyMatch: false };
@@ -694,6 +836,7 @@ module.exports = {
   fetchYouTubeVideo,
   fetchYouTubePlaylist,
   fetchFacebookVideo,
+  fetchExternalWatch,
   identifyAnime,
   computeMissingEpisodes,
   importError,

@@ -33,12 +33,14 @@ const AnimePlayer = ({
   }, [embedUrl]);
 
   const title = `${animeTitle || 'Anime'} season ${seasonNumber} episode ${episodeNumber}`;
-  const isEmbed = source.kind === 'youtube' || source.kind === 'facebook';
+  const isEmbed = source.kind === 'youtube' || source.kind === 'facebook' || source.kind === 'external';
   const externalLabel = source.kind === 'youtube'
     ? 'Watch on YouTube'
     : source.kind === 'facebook'
       ? 'Watch on Facebook'
-      : 'Open video source';
+      : source.kind === 'external'
+        ? 'Open external watch page'
+        : 'Open video source';
 
   const toggleFrameFullscreen = async () => {
     const frame = frameRef.current;
@@ -136,7 +138,9 @@ const AnimePlayer = ({
 
       <p className="zn-player-hint">
         {isEmbed
-          ? `Playback uses the official ${source.kind === 'youtube' ? 'YouTube' : 'Facebook'} embedded player. If the video does not start, it may be private, removed, or restricted from embedding by the rights holder.`
+          ? source.kind === 'external'
+            ? 'Playback uses an administrator-authorized external watch page. Zenova does not extract or bypass protected media streams.'
+            : `Playback uses the official ${source.kind === 'youtube' ? 'YouTube' : 'Facebook'} embedded player. If the video does not start, it may be private, removed, or restricted from embedding by the rights holder.`
           : source.kind === 'html5'
             ? "Direct stream playback uses Zenova's HTML5 player with play/pause, seeking, volume, speed and fullscreen controls."
             : 'Choose another episode or check back later when a supported playback source is available.'}

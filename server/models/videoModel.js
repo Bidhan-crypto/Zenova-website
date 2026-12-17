@@ -159,7 +159,7 @@ const videoSchema = new mongoose.Schema({
   // Video Importer fields (multi-provider imports; discovery stays YouTube).
   provider: {
     type: String,
-    enum: ['youtube', 'facebook'],
+    enum: ['youtube', 'facebook', 'external'],
     default: 'youtube',
   },
   externalVideoId: {

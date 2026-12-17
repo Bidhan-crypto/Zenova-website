@@ -6,7 +6,7 @@ const mongoose = require('mongoose');
 const videoImportSchema = new mongoose.Schema({
   provider: {
     type: String,
-    enum: ['youtube', 'facebook'],
+    enum: ['youtube', 'facebook', 'external'],
     default: 'youtube',
   },
   externalVideoId: {

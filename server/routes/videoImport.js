@@ -16,6 +16,7 @@ const {
   fetchYouTubeVideo,
   fetchYouTubePlaylist,
   fetchFacebookVideo,
+  fetchExternalWatch,
   identifyAnime,
 } = require('../services/videoImport');
 const { findOrCreateAnime, makeAnimeId } = require('../services/discovery');
@@ -82,7 +83,9 @@ const videoMetaCache = new Map();
 function videoMetaCacheKey(provider, externalVideoId, sourceUrl = '') {
   return provider === 'facebook'
     ? `facebook:${externalVideoId}:${sourceUrl || ''}`
-    : `${provider}:${externalVideoId}`;
+    : provider === 'external'
+      ? `external:${externalVideoId}:${sourceUrl || ''}`
+      : `${provider}:${externalVideoId}`;
 }
 
 function getCachedVideoMeta(provider, externalVideoId, sourceUrl = '') {
@@ -132,7 +135,7 @@ function episodeRefOf(episode) {
 }
 
 async function findExistingEpisode(provider, externalVideoId) {
-  const query = provider === 'facebook'
+  const query = provider === 'facebook' || provider === 'external'
     ? { 'seasons.episodes.externalVideoId': externalVideoId }
     : {
         $or: [
@@ -176,6 +179,8 @@ async function enrichCandidate(candidate, animeDocs) {
         description: candidate.description,
         channelTitle: candidate.channelTitle,
         playlistTitle: candidate.playlistTitle || '',
+        animeTitle: candidate.animeTitle || '',
+        identificationHints: candidate.identificationHints || {},
       },
       animeDocs,
       {
@@ -199,6 +204,8 @@ async function enrichCandidate(candidate, animeDocs) {
     }
   } else if (candidate.provider === 'facebook' && candidate.metadataStatus === 'ok') {
     sourceAuthorization = 'oembed-verified';
+  } else if (candidate.provider === 'external') {
+    sourceAuthorization = 'embed-domain-authorized';
   }
 
   return { identification, duplicate, sourceAuthorization };
@@ -312,7 +319,7 @@ async function createAnimeAutomatically(user, payload) {
 async function performImport(user, payload, importSource, context = {}) {
   const provider = payload.provider;
   const externalVideoId = sanitizeText(payload.externalVideoId, 100);
-  if (!['youtube', 'facebook'].includes(provider) || !externalVideoId) {
+  if (!['youtube', 'facebook', 'external'].includes(provider) || !externalVideoId) {
     throw httpError(400, 'INVALID_VIDEO', 'A valid provider and video reference are required.');
   }
 
@@ -320,7 +327,9 @@ async function performImport(user, payload, importSource, context = {}) {
     || `https://www.facebook.com/watch/?v=${externalVideoId}`;
   const cacheSourceUrl = provider === 'facebook'
     ? (validateHttpsUrl(requestedFacebookSourceUrl) || requestedFacebookSourceUrl)
-    : '';
+    : provider === 'external'
+      ? (validateHttpsUrl(sanitizeText(payload.sourceUrl, 2048)) || '')
+      : '';
 
   // Avoid provider calls and identification work when this video is already
   // linked to an episode in the catalogue.
@@ -336,10 +345,16 @@ async function performImport(user, payload, importSource, context = {}) {
   if (!meta) {
     if (provider === 'youtube') {
       meta = await fetchYouTubeVideo(externalVideoId);
-    } else {
+    } else if (provider === 'facebook') {
       meta = await fetchFacebookVideo({
         externalVideoId,
         sourceUrl: cacheSourceUrl || `https://www.facebook.com/watch/?v=${externalVideoId}`,
+      });
+    } else {
+      meta = await fetchExternalWatch({
+        provider,
+        externalVideoId,
+        sourceUrl: cacheSourceUrl,
       });
     }
     setCachedVideoMeta(provider, externalVideoId, meta, cacheSourceUrl);
@@ -347,6 +362,13 @@ async function performImport(user, payload, importSource, context = {}) {
   if (provider === 'youtube') {
     if (meta.playbackStatus !== 'available') {
       throw httpError(409, 'VIDEO_UNAVAILABLE', 'That YouTube video cannot be embedded, so it cannot be imported as a playable episode.');
+    }
+  } else if (provider === 'external') {
+    if (meta.playbackStatus !== 'available' || !meta.embedReference) {
+      throw httpError(409, 'VIDEO_UNAVAILABLE', meta.playbackReason || 'This external watch page does not permit embedding.');
+    }
+    if (!payload.authorizationConfirmed || !payload.embedConfirmed) {
+      throw httpError(400, 'EXTERNAL_AUTHORIZATION_REQUIRED', 'Confirm source authorization and embed permission before importing an external watch page.');
     }
   } else if (meta.playbackStatus === 'unavailable') {
     throw httpError(409, 'VIDEO_UNAVAILABLE', meta.playbackReason);
@@ -362,6 +384,8 @@ async function performImport(user, payload, importSource, context = {}) {
       description: meta.description,
       channelTitle: meta.channelTitle,
       playlistTitle: meta.playlistTitle || '',
+      animeTitle: meta.animeTitle || '',
+      identificationHints: meta.identificationHints || {},
     },
     animeDocs,
     {
@@ -413,11 +437,9 @@ async function performImport(user, payload, importSource, context = {}) {
     && payloadAnimeTitle.toLowerCase() !== String(identification.matchedAnime?.name || '').toLowerCase();
   const effectiveAnimeTitle = payloadAnimeTitle || identifiedTitle;
 
-  // Facebook imports have no default season/episode fallback: the anime,
-  // season, episode and language must be known (auto-detected or entered
-  // manually) before a Facebook episode can be added. Optional metadata such
-  // as thumbnail and duration is never required.
-  if (provider === 'facebook') {
+  // Facebook and external-watch imports have no safe default season/episode
+  // fallback: anime, season, episode and language must be known before saving.
+  if (provider === 'facebook' || provider === 'external') {
     const missingIdentity = [
       !effectiveAnimeTitle && 'anime',
       !(Number.isInteger(seasonNumber) && seasonNumber >= 1) && 'season',
@@ -428,7 +450,7 @@ async function performImport(user, payload, importSource, context = {}) {
       throw httpError(
         409,
         'IDENTITY_INCOMPLETE',
-        `Facebook videos require the anime, season, episode number and language. Missing: ${missingIdentity.join(', ')}. Enter them manually and try again.`
+        `${provider === 'facebook' ? 'Facebook videos' : 'External watch pages'} require the anime, season, episode number and language. Missing: ${missingIdentity.join(', ')}. Enter them manually and try again.`
       );
     }
   }
@@ -462,7 +484,15 @@ async function performImport(user, payload, importSource, context = {}) {
       if (!resolved.anime) {
         throw httpError(400, 'ANIME_REQUIRED', 'Could not create the anime record from that title.');
       }
-      anime = resolved.anime;
+      // findOrCreateAnime matches against the lean catalogue list, so an
+      // existing title match must be re-loaded as a Mongoose document before
+      // seasons/episodes are edited and saved.
+      anime = typeof resolved.anime.save === 'function'
+        ? resolved.anime
+        : await Anime.findOne({ animeId: resolved.anime.animeId });
+      if (!anime) {
+        throw httpError(404, 'ANIME_NOT_FOUND', 'The matched anime no longer exists.');
+      }
       createdAnime = Boolean(resolved.created);
     } else {
       // Try to resolve via AniList/Jikan metadata first, then create a new anime record.
@@ -709,12 +739,14 @@ router.post('/fetch', ...adminOnly, rateLimit(60 * 1000, 120), async (req, res) 
   try {
     const candidate = parsed.provider === 'youtube'
       ? await fetchYouTubeVideo(parsed.externalVideoId)
-      : await fetchFacebookVideo(parsed);
+      : parsed.provider === 'facebook'
+        ? await fetchFacebookVideo(parsed)
+        : await fetchExternalWatch(parsed);
     setCachedVideoMeta(
       candidate.provider,
       candidate.externalVideoId,
       candidate,
-      candidate.provider === 'facebook' ? candidate.sourceUrl : ''
+      candidate.provider === 'facebook' || candidate.provider === 'external' ? candidate.sourceUrl : ''
     );
     const animeDocs = await loadAnimeDocs();
     const enriched = await enrichCandidate(candidate, animeDocs);
@@ -761,7 +793,7 @@ router.post('/playlist', ...adminOnly, rateLimit(60 * 1000, 20), async (req, res
     for (const anime of animeDocs) {
       for (const season of anime.seasons || []) {
         for (const episode of season.episodes || []) {
-          const ref = episode.provider === 'facebook'
+          const ref = episode.provider === 'facebook' || episode.provider === 'external'
             ? episode.externalVideoId
             : (episode.youtubeVideoId || episode.externalVideoId);
           if (ref) {

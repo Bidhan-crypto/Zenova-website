@@ -32,7 +32,7 @@ export const CustomZenovaPlayer = ({
     );
   }
 
-  if (source.kind === 'youtube' || source.kind === 'facebook') {
+  if (source.kind === 'youtube' || source.kind === 'facebook' || source.kind === 'external') {
     return (
       <iframe
         className="zn-player-iframe"

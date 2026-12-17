@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -152,7 +152,7 @@ function AttemptTable({ attempts, showRetry = false, showImporter = false, onRet
               <td>{attempt.animeTitle || attempt.animeSlug || '—'}</td>
               <td>{attempt.seasonNumber && attempt.episodeNumber ? `S${attempt.seasonNumber} E${attempt.episodeNumber}` : '—'}</td>
               <td>{languageLabel(attempt.language || '') || attempt.language || '—'}</td>
-              <td>{attempt.provider === 'facebook' ? 'Facebook' : 'YouTube'}</td>
+              <td>{attempt.provider === 'facebook' ? 'Facebook' : attempt.provider === 'external' ? 'External' : 'YouTube'}</td>
               <td>{attempt.importedByUsername || '—'}</td>
               <td>{formatDate(attempt.createdAt)}</td>
               <td><StatusChip status={attempt.status} /></td>
@@ -274,6 +274,7 @@ function AttemptList({ fixedStatus, showRetry = false, canRemove = false, emptyN
             <option value="">All platforms</option>
             <option value="youtube">YouTube</option>
             <option value="facebook">Facebook</option>
+            <option value="external">External watch page</option>
           </select>
           {fixedStatus !== 'FAILED-ONLY' ? (
             <select className="zn-input" aria-label="Filter by status" value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
@@ -489,6 +490,13 @@ function VideoImporterPage() {
   const [bulkProgress, setBulkProgress] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkConfirm, setBulkConfirm] = useState({ authorization: false, identity: false, content: false });
+  const [externalConfirm, setExternalConfirm] = useState({ authorization: false, embed: false });
+  // Synchronous guards prevent a rapid double click from dispatching the same
+  // provider fetch or save twice before React re-renders the disabled buttons.
+  const fetchInFlightRef = useRef(false);
+  const importInFlightRef = useRef(false);
+  const playlistInFlightRef = useRef(false);
+  const bulkInFlightRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -502,6 +510,7 @@ function VideoImporterPage() {
       setManualEpisodeNumber('');
       setManualAnimeTitle('');
       setManualLanguage('hi');
+      setExternalConfirm({ authorization: false, embed: false });
       return;
     }
     const detected = preview.identification || {};
@@ -513,12 +522,13 @@ function VideoImporterPage() {
 
   const handleFetch = async (event) => {
     event.preventDefault();
-    if (fetching || importing) return;
+    if (fetching || importing || fetchInFlightRef.current) return;
     const targetUrl = url.trim();
     if (!targetUrl) {
-      setFetchError('Paste a YouTube or Facebook video URL first.');
+      setFetchError('Paste a YouTube, Facebook or authorized external watch-page URL first.');
       return;
     }
+    fetchInFlightRef.current = true;
     setFetching(true);
     setFetchError('');
     setPreview(null);
@@ -530,13 +540,14 @@ function VideoImporterPage() {
     } catch (requestError) {
       setFetchError(requestError.message);
     } finally {
+      fetchInFlightRef.current = false;
       setFetching(false);
     }
   };
 
   const handleImport = async (event) => {
     event.preventDefault();
-    if (importing || fetching || !preview?.video) return;
+    if (importing || fetching || importSuccess || importInFlightRef.current || !preview?.video) return;
     const videoMeta = preview.video;
     const animeTitle = manualAnimeTitle.trim();
     const seasonNumber = parsePositiveInteger(manualSeasonNumber);
@@ -547,7 +558,7 @@ function VideoImporterPage() {
       setImportError(new Error('Season and episode numbers must be positive whole numbers.'));
       return;
     }
-    if (videoMeta.provider === 'facebook') {
+    if (videoMeta.provider === 'facebook' || videoMeta.provider === 'external') {
       const missing = [
         !animeTitle && 'anime',
         seasonNumber == null && 'season',
@@ -555,11 +566,16 @@ function VideoImporterPage() {
         !language && 'language',
       ].filter(Boolean);
       if (missing.length) {
-        setImportError(new Error(`Facebook videos require the anime, season, episode number and language. Missing: ${missing.join(', ')}.`));
+        setImportError(new Error(`${videoMeta.provider === 'facebook' ? 'Facebook videos' : 'External watch pages'} require the anime, season, episode number and language. Missing: ${missing.join(', ')}.`));
         return;
       }
     }
+    if (videoMeta.provider === 'external' && (!externalConfirm.authorization || !externalConfirm.embed)) {
+      setImportError(new Error('Confirm source authorization and embed permission before importing this external watch page.'));
+      return;
+    }
 
+    importInFlightRef.current = true;
     setImporting(true);
     setImportError(null);
     setImportSuccess(null);
@@ -573,23 +589,28 @@ function VideoImporterPage() {
         ...(episodeNumber != null ? { episodeNumber } : {}),
         ...(language ? { language } : {}),
         videoTitle: videoMeta.title || '',
+        ...(videoMeta.provider === 'external'
+          ? { authorizationConfirmed: externalConfirm.authorization, embedConfirmed: externalConfirm.embed }
+          : {}),
       });
       setImportSuccess(result);
     } catch (requestError) {
       setImportError(requestError);
     } finally {
+      importInFlightRef.current = false;
       setImporting(false);
     }
   };
 
   const handleFetchPlaylist = async (event) => {
     event.preventDefault();
-    if (playlistBusy || bulkBusy) return;
+    if (playlistBusy || bulkBusy || playlistInFlightRef.current) return;
     const targetUrl = playlistUrl.trim();
     if (!targetUrl) {
       setPlaylistError('Paste a YouTube playlist URL first.');
       return;
     }
+    playlistInFlightRef.current = true;
     setPlaylistBusy(true);
     setPlaylistError('');
     setPlaylistData(null);
@@ -614,6 +635,7 @@ function VideoImporterPage() {
     } catch (requestError) {
       setPlaylistError(requestError.message);
     } finally {
+      playlistInFlightRef.current = false;
       setPlaylistBusy(false);
     }
   };
@@ -623,7 +645,7 @@ function VideoImporterPage() {
   };
 
   const runBulkImport = async (onlyFailed = false) => {
-    if (!playlistData || bulkBusy || playlistBusy) return;
+    if (!playlistData || bulkBusy || playlistBusy || bulkInFlightRef.current) return;
     if (!bulkConfirm.authorization || !bulkConfirm.identity || !bulkConfirm.content) {
       setPlaylistError('Confirm source authorization, identity verification and content review before importing.');
       return;
@@ -673,6 +695,7 @@ function VideoImporterPage() {
       setPlaylistError(`Enter valid season and episode numbers for: ${invalidTargets.slice(0, 3).join(', ')}${invalidTargets.length > 3 ? '…' : ''}`);
       return;
     }
+    bulkInFlightRef.current = true;
     setBulkBusy(true);
     setPlaylistError('');
     setBulkProgress(`Saving 0 of ${targets.length}…`);
@@ -700,6 +723,7 @@ function VideoImporterPage() {
       setPlaylistError(requestError.message);
       setBulkProgress(done ? `Stopped after saving ${done} of ${targets.length}.` : 'Saving failed.');
     } finally {
+      bulkInFlightRef.current = false;
       setBulkBusy(false);
     }
   };
@@ -771,7 +795,7 @@ function VideoImporterPage() {
               <input
                 aria-label="Video URL"
                 className="zn-input"
-                placeholder="Paste a YouTube or Facebook video URL…"
+                placeholder="Paste a YouTube, Facebook or authorized external watch-page URL…"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 required
@@ -782,7 +806,7 @@ function VideoImporterPage() {
             </form>
             <p className="zn-muted">
               YouTube: watch, youtu.be, embed, shorts or live links. Facebook: public watch or /videos/ links.
-              Private, deleted or non-embeddable videos are reported honestly — nothing is bypassed.
+              External watch pages are accepted only for domains configured and authorized by an administrator. Private, deleted or non-embeddable sources are reported honestly — nothing is bypassed.
             </p>
             {fetchError ? <p className="zn-inline-alert" role="alert">{fetchError}</p> : null}
             {fetching ? <PageLoader label="Fetching video information..." /> : null}
@@ -799,7 +823,7 @@ function VideoImporterPage() {
                   <span className="zn-importer-config-badges">
                     <span className="zn-badge zn-badge-soft">
                       {video.provider === 'facebook' ? <Facebook size={14} aria-hidden="true" /> : <PlayCircle size={14} aria-hidden="true" />}
-                      {video.provider === 'facebook' ? ' Facebook' : ' YouTube'}
+                      {video.provider === 'facebook' ? ' Facebook' : video.provider === 'external' ? ` External · ${video.sourceDomain || 'watch page'}` : ' YouTube'}
                     </span>
                     <span
                       className={`zn-badge zn-badge-soft ${
@@ -863,7 +887,7 @@ function VideoImporterPage() {
                     <div><dt>Original URL</dt><dd><a href={video.sourceUrl} target="_blank" rel="noreferrer">{video.sourceUrl}</a></dd></div>
                     <div><dt>Metadata</dt><dd>{video.metadataStatus === 'ok' ? 'Retrieved' : video.metadataStatus === 'partial' ? 'Partial' : 'Unavailable'}</dd></div>
                     <div><dt>Playback</dt><dd>{video.playbackStatus === 'available' ? (video.provider === 'facebook' ? 'Public embeddable video confirmed by Facebook oEmbed / player' : 'Embedded player confirmed the video') : video.playbackStatus === 'unknown' ? (video.playbackReason || 'Could not verify playback; the official player will still be embedded') : (video.playbackReason || 'Unavailable / not embeddable')}</dd></div>
-                    <div><dt>Source authorization</dt><dd>{preview.sourceAuthorization === 'authorized-channel' ? 'Verified channel in Zenova' : preview.sourceAuthorization === 'oembed-verified' ? 'Meta oEmbed verified' : 'Requires your confirmation'}</dd></div>
+                    <div><dt>Source authorization</dt><dd>{preview.sourceAuthorization === 'authorized-channel' ? 'Verified channel in Zenova' : preview.sourceAuthorization === 'oembed-verified' ? 'Meta oEmbed verified' : preview.sourceAuthorization === 'embed-domain-authorized' ? 'Administrator-approved embed domain' : 'Requires your confirmation'}</dd></div>
                     <div><dt>Detected anime</dt><dd>{identification?.animeTitle || 'Not detected'}</dd></div>
                     <div><dt>Detected episode</dt><dd>{identification?.episodeNumber ? `Season ${identification.seasonNumber ?? 1} · Episode ${identification.episodeNumber}` : 'Not detected — enter manually below'}</dd></div>
                     <div><dt>Detected language</dt><dd>{languageLabel(identification?.language || '') || 'Unknown'}</dd></div>
@@ -949,6 +973,26 @@ function VideoImporterPage() {
                         <option value="mr">Marathi</option>
                       </select>
                     </div>
+                    {video.provider === 'external' ? (
+                      <div className="zn-importer-confirmations">
+                        <label className="zn-importer-inline-check">
+                          <input
+                            type="checkbox"
+                            checked={externalConfirm.authorization}
+                            onChange={(event) => setExternalConfirm((current) => ({ ...current, authorization: event.target.checked }))}
+                          />
+                          I confirm Zenova has authorization to integrate this external source.
+                        </label>
+                        <label className="zn-importer-inline-check">
+                          <input
+                            type="checkbox"
+                            checked={externalConfirm.embed}
+                            onChange={(event) => setExternalConfirm((current) => ({ ...current, embed: event.target.checked }))}
+                          />
+                          The source documentation or provider terms explicitly permit embedding.
+                        </label>
+                      </div>
+                    ) : null}
                   </div>
 
                   {importSuccess ? (
@@ -970,7 +1014,7 @@ function VideoImporterPage() {
                   <button
                     type="button"
                     className="zn-btn zn-btn-primary"
-                    disabled={importing || fetching}
+                    disabled={importing || fetching || Boolean(importSuccess)}
                     onClick={handleImport}
                   >
                     <Download size={16} aria-hidden="true" /> {importing ? 'Saving to Zenova…' : importSuccess ? 'SAVED' : 'ADD TO ZENOVA'}

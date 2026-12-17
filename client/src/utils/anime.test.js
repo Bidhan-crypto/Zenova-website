@@ -240,6 +240,23 @@ test('resolvePlaybackSource keeps YouTube and Facebook on their official embeds'
   assert.equal(invalidFacebook.kind, 'unsupported');
 });
 
+test('resolvePlaybackSource supports only authorized HTTPS external watch embeds', () => {
+  const external = resolvePlaybackSource({
+    provider: 'external',
+    sourceUrl: 'https://authorized.example/watch/anime?ep=1',
+    embedReference: 'https://authorized.example/watch/anime?ep=1',
+  });
+  assert.equal(external.kind, 'external');
+  assert.equal(external.embedUrl, 'https://authorized.example/watch/anime?ep=1');
+
+  const rejected = resolvePlaybackSource({
+    provider: 'external',
+    sourceUrl: 'http://authorized.example/watch/anime',
+    embedReference: '',
+  });
+  assert.equal(rejected.kind, 'unsupported');
+});
+
 test('resolvePlaybackSource sends only validated direct HTTPS media URLs to the HTML5 player', () => {
   const mp4 = resolvePlaybackSource({
     provider: 'direct',

@@ -69,7 +69,7 @@ export function getEmbedReference(episode) {
 export function canPlay(episode) {
   if (!episode) return false;
   const kind = resolvePlaybackSource(episode).kind;
-  return kind === 'youtube' || kind === 'facebook' || kind === 'html5';
+  return kind === 'youtube' || kind === 'facebook' || kind === 'external' || kind === 'html5';
 }
 
 const YOUTUBE_HOSTS = new Set([
@@ -246,6 +246,21 @@ function buildFacebookResolution(episode) {
   };
 }
 
+function buildExternalResolution(episode) {
+  if (!episode) return null;
+  const embedReference = String(episode.embedReference || '').trim();
+  const sourceUrl = String(episode.sourceUrl || '').trim();
+  const candidate = embedReference || sourceUrl;
+  const parsed = parseSafeUrl(candidate);
+  if (!parsed || !['https:'].includes(parsed.protocol)) return null;
+  if (parsed.username || parsed.password || parsed.port) return null;
+  return {
+    kind: 'external',
+    embedUrl: parsed.href,
+    watchUrl: isFacebookUrl(sourceUrl) ? sourceUrl : parsed.href,
+  };
+}
+
 /**
  * Decide how an episode should be played. Only official YouTube/Facebook
  * embeds or validated direct media URLs reach a player; unknown or malformed
@@ -279,6 +294,15 @@ export function resolvePlaybackSource(episode) {
     return {
       kind: 'unsupported',
       reason: 'This episode is missing its Facebook video reference, so the official Facebook player cannot be loaded.',
+    };
+  }
+
+  if (provider === 'external') {
+    const resolved = buildExternalResolution(episode);
+    if (resolved) return resolved;
+    return {
+      kind: 'unsupported',
+      reason: 'This external source is missing an authorized HTTPS embed reference.',
     };
   }
 

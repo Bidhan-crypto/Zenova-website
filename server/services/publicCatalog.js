@@ -151,6 +151,12 @@ function isPublicEpisode(episode, authorizedChannelIds) {
       && episode.authorizationConfirmed === true
       && Boolean(episode.importedBy);
   }
+  if (provider === 'external') {
+    return Boolean(episode.embedReference)
+      && /^https:\/\//i.test(episode.embedReference)
+      && episode.authorizationConfirmed === true
+      && Boolean(episode.importedBy);
+  }
   if (provider === 'direct') {
     return Boolean(getDirectEpisodeUrl(episode))
       && episode.authorizationConfirmed === true
@@ -211,8 +217,8 @@ function summarizeAnime(anime, authorizedChannelIds) {
     japaneseTitle: anime.japaneseTitle || '',
     description: anime.description || '',
     genres: Array.isArray(anime.genres) ? anime.genres : [],
-    posterUrl: anime.posterUrl || anime.thumbnailUrl || anime.bannerUrl || '',
-    bannerUrl: anime.bannerUrl || anime.thumbnailUrl || anime.posterUrl || '',
+    posterUrl: anime.posterUrl || '',
+    bannerUrl: anime.bannerUrl || '',
     availableLanguages: Array.isArray(anime.availableLanguages) ? anime.availableLanguages : [],
     episodeCount: episodes.length,
     seasonCount: seasons.length,

@@ -17,7 +17,7 @@ const episodeSchema = new mongoose.Schema({
   // Multi-provider playback (Video Importer / admin). Legacy episodes are YouTube.
   provider: {
     type: String,
-    enum: ['youtube', 'facebook', 'direct'],
+    enum: ['youtube', 'facebook', 'direct', 'external'],
     default: 'youtube'
   },
   externalVideoId: {
@@ -200,6 +200,10 @@ const animeSchema = new mongoose.Schema({
     default: ''
   },
   posterLastUpdated: {
+    type: Date,
+    default: null
+  },
+  posterLookupAttemptedAt: {
     type: Date,
     default: null
   },
