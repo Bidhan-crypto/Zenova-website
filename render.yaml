@@ -1,0 +1,33 @@
+services:
+  # Backend API (also serves the built frontend from client/dist).
+  - type: web
+    name: zenova-api
+    runtime: node
+    rootDir: server
+    buildCommand: npm install
+    startCommand: node index.js
+    envVars:
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: YOUTUBE_API_KEY
+        sync: false
+      - key: CLIENT_URL
+        sync: false
+
+  # Static frontend: rewrite every non-asset path to the SPA shell so direct
+  # loads and refreshes of routes like /admin/discovery do not 404.
+  - type: web
+    name: zenova-web
+    runtime: static
+    rootDir: client
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_URL
+        sync: false
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

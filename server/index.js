@@ -1,3 +1,4 @@
+const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 require('dotenv').config({
@@ -129,6 +130,23 @@ app.use('/api/video-import', videoImportRoutes);
 // ===== Admin Routes =====
 const adminRoutes = require('./routes/admin');
 app.use('/api/admin', adminRoutes);
+
+// ===== Frontend (serve the built SPA so direct loads and refreshes work) =====
+const clientDist = path.join(__dirname, '..', 'client', 'dist');
+app.use(express.static(clientDist, { index: false }));
+
+// Any non-API GET that is not a static asset resolves to the SPA shell so
+// React Router can handle paths such as /admin/discovery. This is a plain
+// middleware because Express 5's path-to-regexp rejects the bare '*' route.
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  if (req.path.startsWith('/api/')) return next();
+  const indexFile = path.join(clientDist, 'index.html');
+  if (!fs.existsSync(indexFile)) {
+    return res.status(404).send('Frontend build not found. Run `npm run build` to create client/dist.');
+  }
+  return res.sendFile(indexFile);
+});
 
 // Error handling middleware
 app.use((err, req, res, next) => {
