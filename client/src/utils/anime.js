@@ -68,7 +68,8 @@ export function getEmbedReference(episode) {
 // Return true when an episode has a playable video reference of any kind.
 export function canPlay(episode) {
   if (!episode) return false;
-  return resolvePlaybackSource(episode).kind !== 'none';
+  const kind = resolvePlaybackSource(episode).kind;
+  return kind === 'youtube' || kind === 'facebook' || kind === 'html5';
 }
 
 const YOUTUBE_HOSTS = new Set([

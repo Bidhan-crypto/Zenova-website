@@ -118,7 +118,9 @@ const AnimeDetail = () => {
   const seasonEpisodes = currentSeason
     ? filteredEpisodes.filter((episode) => episode.seasonNumber === currentSeason.seasonNumber)
     : [];
-  const selectableSeasonEpisodes = seasonEpisodes.length ? seasonEpisodes : currentSeason?.episodes || [];
+  const selectableSeasonEpisodes = seasonEpisodes.length
+    ? seasonEpisodes
+    : getFlatEpisodes(currentSeason ? [currentSeason] : []);
   const currentEpisode = selectableSeasonEpisodes.find(
     (episode) =>
       episode.seasonNumber === activeEpisode?.seasonNumber
@@ -414,11 +416,11 @@ const AnimeDetail = () => {
               </p>
               <div className="zn-episode-rail">
                 {currentSeason?.episodes.map((episode) => {
-                  const active = episode.seasonNumber === currentEpisode.seasonNumber
+                  const active = currentSeason.seasonNumber === currentEpisode.seasonNumber
                     && episode.episodeNumber === currentEpisode.episodeNumber;
                   return (
                     <button
-                      key={`${episode.seasonNumber}-${episode.episodeNumber}`}
+                      key={`${currentSeason.seasonNumber}-${episode.episodeNumber}`}
                       type="button"
                       className={`zn-episode-card${active ? ' is-active' : ''}`}
                       onClick={() => selectEpisode(episode)}
