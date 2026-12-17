@@ -23,7 +23,12 @@ const {
   availabilityLabel,
 } = require('../services/availability');
 const { makeAnimeId } = require('../services/discovery');
-const { fillMissingPosters, getAnimePoster } = require('../services/posterService');
+const {
+  fillMissingPosters,
+  getAnimePoster,
+  isYouTubeThumb,
+  needsPoster,
+} = require('../services/posterService');
 
 const router = express.Router();
 const adminOnly = [auth, authorizeRoles('ADMIN', 'SUPERADMIN')];
@@ -261,8 +266,9 @@ router.post('/import/:identifier', ...adminOnly, async (req, res) => {
         description: external.description || '',
         genres: Array.isArray(external.genres) ? external.genres : [],
         posterUrl: external.coverUrl || '',
-        bannerUrl: external.bannerUrl || external.coverUrl || '',
-        thumbnailUrl: external.coverUrl || '',
+        posterSource: external.coverUrl ? external.provider : '',
+        posterLastUpdated: external.coverUrl ? new Date() : null,
+        bannerUrl: external.bannerUrl || '',
         releaseYear: external.releaseYear || null,
         seasonInfo: external.seasonInfo || '',
         totalEpisodes: typeof external.totalEpisodes === 'number' ? external.totalEpisodes : 0,
@@ -274,8 +280,10 @@ router.post('/import/:identifier', ...adminOnly, async (req, res) => {
         metadataProvider: external.provider,
         metadataExternalId: external.externalId,
       });
+      if (!external.coverUrl) await getAnimePoster(anime);
     } else {
       // Update the existing local record with provider link information.
+      const posterNeedsCorrection = needsPoster(anime);
       anime = await Anime.findOneAndUpdate(
         { _id: anime._id },
         {
@@ -286,8 +294,16 @@ router.post('/import/:identifier', ...adminOnly, async (req, res) => {
             ...(Array.isArray(external.alternativeTitles) && external.alternativeTitles.length
               ? { alternativeTitles: external.alternativeTitles }
               : {}),
-            ...(external.coverUrl ? { posterUrl: external.coverUrl } : {}),
-            ...(external.bannerUrl ? { bannerUrl: external.bannerUrl } : {}),
+            ...(external.coverUrl && posterNeedsCorrection ? {
+              posterUrl: external.coverUrl,
+              posterSource: external.provider,
+              posterLastUpdated: new Date(),
+              posterLookupAttemptedAt: new Date(),
+            } : {}),
+            ...(external.bannerUrl && (!anime.bannerUrl || isYouTubeThumb(anime.bannerUrl))
+              ? { bannerUrl: external.bannerUrl }
+              : isYouTubeThumb(anime.bannerUrl) ? { bannerUrl: '' } : {}),
+            ...(isYouTubeThumb(anime.thumbnailUrl) ? { thumbnailUrl: '' } : {}),
             ...(external.description ? { description: external.description } : {}),
             ...(external.genres && external.genres.length ? { genres: external.genres } : {}),
             ...(external.releaseYear ? { releaseYear: external.releaseYear } : {}),
@@ -299,6 +315,7 @@ router.post('/import/:identifier', ...adminOnly, async (req, res) => {
         },
         { returnDocument: 'after' },
       ).lean();
+      if (!external.coverUrl && posterNeedsCorrection) await getAnimePoster(anime);
     }
 
     // Link the external record as imported.
@@ -366,7 +383,7 @@ router.get('/home', async (req, res) => {
     // Fetch only the fields needed for cards, and cap the scan so the home
     // endpoint does not load the entire collection into memory.
     const documents = await Anime.find(getPublishedAnimeFilter(channelIds))
-      .select('animeId name japaneseTitle description genres posterUrl posterSource posterLastUpdated malId alternativeTitles bannerUrl thumbnailUrl availableLanguages totalEpisodes totalSeasons popularity views releaseYear status createdAt updatedAt seasons')
+      .select('animeId name englishTitle romajiTitle japaneseTitle alternativeTitles description genres posterUrl posterSource posterLastUpdated posterLookupAttemptedAt malId bannerUrl thumbnailUrl availableLanguages totalEpisodes totalSeasons popularity views releaseYear status createdAt updatedAt seasons')
       .sort({ popularity: -1, views: -1, createdAt: -1 })
       .limit(200)
       .lean();
@@ -406,9 +423,10 @@ router.get('/home', async (req, res) => {
 
     const heroSlides = trending.slice(0, 5);
 
-    // Background poster backfill: never blocks the response and Jikan is
-    // only queried for anime still missing an official poster (cached in DB).
-    void fillMissingPosters(documents).catch(() => {});
+    // Background lookups are limited and cached to avoid repeated provider calls.
+    void fillMissingPosters(documents).catch((error) => {
+      console.error(`Background poster lookup failed: ${error.message}`);
+    });
 
     res.json({
       hero: heroSlides,
@@ -501,10 +519,13 @@ router.post('/', ...adminOnly, async (req, res) => {
       return res.status(400).json({ message: 'Anime ID and name are required.' });
     }
 
+    const manualPosterUrl = typeof posterUrl === 'string' ? posterUrl.trim() : '';
     const anime = await Anime.create({
       animeId,
       name,
-      posterUrl,
+      posterUrl: manualPosterUrl,
+      posterSource: manualPosterUrl ? 'manual' : '',
+      posterLastUpdated: manualPosterUrl ? new Date() : null,
       bannerUrl,
       mainCharacterArtwork,
       description,
@@ -523,6 +544,7 @@ router.post('/', ...adminOnly, async (req, res) => {
       airingStatus,
     });
 
+    if (!manualPosterUrl) await getAnimePoster(anime);
     res.status(201).json({ message: 'Anime added successfully.', anime });
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ message: 'Anime ID already exists.' });
@@ -548,12 +570,29 @@ router.put('/:animeId', ...adminOnly, async (req, res) => {
       return res.status(400).json({ message: 'No editable anime fields were provided.' });
     }
 
+    const existing = await Anime.findOne({ animeId: req.params.animeId });
+    if (!existing) return res.status(404).json({ message: 'Anime not found.' });
+    if (Object.prototype.hasOwnProperty.call(update, 'posterUrl')) {
+      update.posterUrl = String(update.posterUrl || '').trim();
+      if (update.posterUrl !== (existing.posterUrl || '')) {
+        update.posterSource = update.posterUrl ? 'manual' : '';
+        update.posterLastUpdated = update.posterUrl ? new Date() : null;
+        update.posterLookupAttemptedAt = null;
+      }
+    }
+    const titleFields = ['name', 'englishTitle', 'romajiTitle', 'japaneseTitle', 'alternativeTitles'];
+    if (titleFields.some((field) => update[field] !== undefined
+      && JSON.stringify(update[field]) !== JSON.stringify(existing[field]))) {
+      update.posterLookupAttemptedAt = null;
+    }
+
     const anime = await Anime.findOneAndUpdate(
       { animeId: req.params.animeId },
       { $set: { ...update, updatedAt: new Date() } },
       { returnDocument: 'after', runValidators: true }
     );
     if (!anime) return res.status(404).json({ message: 'Anime not found.' });
+    if (needsPoster(anime)) await getAnimePoster(anime);
     res.json({ message: 'Anime updated successfully.', anime });
   } catch (error) {
     if (error.name === 'ValidationError') return res.status(400).json({ message: error.message });
@@ -720,10 +759,12 @@ router.patch('/:animeId/poster', ...adminOnly, async (req, res) => {
       await anime.save();
       return res.json({ message: 'Poster updated.', posterUrl: anime.posterUrl, posterSource: anime.posterSource });
     }
-    // No URL supplied: force a fresh Jikan lookup/match.
+    if (anime.posterSource === 'manual') {
+      return res.status(409).json({ message: 'A manual poster is set. Replace it with a URL before refreshing metadata artwork.' });
+    }
     const resolved = await getAnimePoster(anime, { force: true });
-    if (!resolved) return res.status(404).json({ message: 'No confident Jikan poster match found for this anime.' });
-    res.json({ message: 'Poster refreshed from Jikan.', posterUrl: resolved, posterSource: 'jikan' });
+    if (!resolved) return res.status(404).json({ message: 'No confident AniList or Jikan poster match was found for this anime.' });
+    res.json({ message: 'Poster refreshed from external metadata.', posterUrl: resolved, posterSource: anime.posterSource });
   } catch (error) {
     console.error(`Poster update failed: ${error.name}`);
     res.status(500).json({ message: 'Could not update the poster.' });

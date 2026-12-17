@@ -38,7 +38,7 @@ const DETAIL_QUERY = `query { Media(id: %s) { ${DETAIL_FIELDS} } }`;
 // single media, so we request one media and let the caller decide whether
 // more results are needed (Jikan is the list provider for search).
 function buildSearchQuery(query) {
-  return `query { Media(search: ${JSON.stringify(query)}, type: ANIME) { id title { romaji english } coverImage { extraLarge large medium } bannerImage } }`;
+  return `query { Media(search: ${JSON.stringify(query)}, type: ANIME) { id title { romaji english native } synonyms coverImage { extraLarge large medium } bannerImage } }`;
 }
 
 async function graphQL(query) {

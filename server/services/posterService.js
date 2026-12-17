@@ -1,21 +1,30 @@
 // Centralized anime poster resolution.
 //
-// Anime cards must show official key art, not YouTube episode thumbnails.
-// Resolution order: stored official poster (posterSource jikan/anilist/manual)
-// -> Jikan search with scored title matching -> keep existing image as fallback.
-// Results are persisted on the Anime document, so Jikan is only queried once
-// per anime (plus manual forced refreshes). The existing Jikan client already
-// throttles requests (~400ms); we additionally dedupe in-flight lookups and
-// retry a 429 once with backoff.
+// Resolve only confidently matched anime artwork; episode thumbnails stay on
+// episode records and are never promoted to the anime poster field.
 const Anime = require('../models/animeModel');
 const { search: jikanSearch } = require('./jikanClient');
 const { search: anilistSearch } = require('./anilistClient');
 
-const MATCH_THRESHOLD = 70;
+const MATCH_THRESHOLD = 90;
+const LOOKUP_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_BACKGROUND_LOOKUPS = 12;
 const inFlight = new Map();
+let lookupQueue = Promise.resolve();
 
 function isYouTubeThumb(url) {
-  return /i\.ytimg\.com|img\.youtube\.com/.test(String(url || ''));
+  return /(?:i|img)\.ytimg\.com/i.test(String(url || ''));
+}
+
+function isEpisodeThumbnail(url, anime) {
+  const candidate = String(url || '').trim();
+  if (!candidate) return false;
+  if (isYouTubeThumb(candidate)) return true;
+  const episodeThumbnails = [
+    ...(anime?.episodes || []),
+    ...(anime?.seasons || []).flatMap((season) => season.episodes || []),
+  ].map((episode) => String(episode.thumbnailUrl || '').trim()).filter(Boolean);
+  return episodeThumbnails.includes(candidate);
 }
 
 function normalizeTitle(value) {
@@ -50,14 +59,19 @@ function scorePair(wantedNormalized, candidateNormalized) {
 }
 
 function candidateTitles(entry) {
+  const title = entry.title && typeof entry.title === 'object' ? entry.title : {};
   return [
-    entry.title,
+    typeof entry.title === 'string' ? entry.title : '',
+    title.english,
+    title.native,
+    title.romaji,
     entry.title_english,
     entry.title_japanese,
     entry.title_romaji,
-    ...(entry.title_synonyms || []),
-    ...(entry.alternative_titles || []),
-    entry.title_english,
+    ...(Array.isArray(entry.titles) ? entry.titles.map((item) => item?.title) : []),
+    ...(Array.isArray(entry.synonyms) ? entry.synonyms : []),
+    ...(Array.isArray(entry.title_synonyms) ? entry.title_synonyms : []),
+    ...(Array.isArray(entry.alternative_titles) ? entry.alternative_titles : []),
   ].filter(Boolean);
 }
 
@@ -66,6 +80,13 @@ function pickPoster(images) {
     || images?.jpg?.large_image_url
     || images?.webp?.image_url
     || images?.jpg?.image_url
+    || '';
+}
+
+function pickAniListPoster(media) {
+  return media?.coverImage?.extraLarge
+    || media?.coverImage?.large
+    || media?.coverImage?.medium
     || '';
 }
 
@@ -99,13 +120,17 @@ async function searchJikan(query) {
 
 function findBestMatch(entries, wanted) {
   const scored = (entries || [])
-    .map((entry) => ({ entry, score: scoreEntry(entry, wanted), posterUrl: pickPoster(entry.images) }))
+    .map((entry) => ({
+      entry,
+      score: scoreEntry(entry, wanted),
+      posterUrl: pickPoster(entry.images) || pickAniListPoster(entry),
+    }))
     .filter((item) => item.posterUrl && item.score >= MATCH_THRESHOLD)
     .sort((a, b) => b.score - a.score);
   if (!scored.length) return null;
-  // Ambiguous tie below an exact match: refuse to guess.
+  // Refuse ambiguous ties rather than choosing a similarly named series.
   if (scored.length > 1 && scored[0].score === scored[1].score && scored[0].score < 100
-    && String(scored[0].entry.mal_id) !== String(scored[1].entry.mal_id)) {
+    && String(scored[0].entry.mal_id || scored[0].entry.id) !== String(scored[1].entry.mal_id || scored[1].entry.id)) {
     return null;
   }
   return scored[0];
@@ -113,105 +138,138 @@ function findBestMatch(entries, wanted) {
 
 function needsPoster(anime) {
   if (!anime) return false;
+  if (anime.posterSource === 'manual') return false;
   if (!anime.posterUrl) return true;
-  if (isYouTubeThumb(anime.posterUrl)) return true;
-  return !['jikan', 'anilist', 'manual'].includes(anime.posterSource || '');
+  return anime.posterSource === 'youtube-thumb' || isEpisodeThumbnail(anime.posterUrl, anime);
 }
 
 async function savePosterMatch(anime, { posterUrl, source, malId, anilistId, titles }) {
   const mergedTitles = [...new Set([
-    ...(anime.alternativeTitles || []),
-    ...titles.map((title) => String(title).trim()).filter(Boolean),
+    ...(Array.isArray(anime.alternativeTitles) ? anime.alternativeTitles : []),
+    ...(Array.isArray(titles) ? titles : []).map((title) => String(title).trim()).filter(Boolean),
   ])].slice(0, 20);
   const update = {
     posterUrl,
     posterSource: source,
     posterLastUpdated: new Date(),
+    posterLookupAttemptedAt: new Date(),
     alternativeTitles: mergedTitles,
   };
   if (malId) update.malId = malId;
   if (anilistId) update.anilistId = anilistId;
-  if (isYouTubeThumb(anime.bannerUrl)) update.bannerUrl = posterUrl;
+  if (isEpisodeThumbnail(anime.bannerUrl, anime)) update.bannerUrl = '';
   await Anime.updateOne({ _id: anime._id }, { $set: update });
+  Object.assign(anime, update);
   return posterUrl;
 }
 
 async function resolvePoster(anime) {
-  const wanted = [anime.name, ...(anime.alternativeTitles || [])].filter(Boolean);
+  const wanted = [
+    anime.name,
+    anime.englishTitle,
+    anime.romajiTitle,
+    anime.japaneseTitle,
+    ...(Array.isArray(anime.alternativeTitles) ? anime.alternativeTitles : []),
+  ].filter(Boolean);
   const queries = [...new Set(wanted)].slice(0, 3);
 
-  // Primary: Jikan.
-  let jikanFailed = false;
+  // Primary: AniList.
+  for (const query of queries) {
+    try {
+      const media = await anilistSearch(query);
+      const match = findBestMatch(media ? [media] : [], wanted);
+      const posterUrl = pickAniListPoster(media);
+      if (match && posterUrl) {
+        return savePosterMatch(anime, {
+          posterUrl,
+          source: 'anilist',
+          anilistId: Number(media.id) || undefined,
+          titles: candidateTitles(media),
+        });
+      }
+    } catch (error) {
+      console.warn(`AniList poster lookup failed for ${anime.name}: ${error.message}`);
+      break;
+    }
+  }
+
+  // Fallback: Jikan.
   for (const query of queries) {
     let entries;
     try {
       entries = await searchJikan(query);
-    } catch {
-      jikanFailed = true;
-      break;
+    } catch (error) {
+      if (/429|rate/i.test(String(error.message || ''))) {
+        await sleep(1200);
+        try {
+          entries = await searchJikan(query);
+        } catch (retryError) {
+          console.warn(`Jikan poster lookup failed for ${anime.name}: ${retryError.message}`);
+          break;
+        }
+      } else {
+        console.warn(`Jikan poster lookup failed for ${anime.name}: ${error.message}`);
+        break;
+      }
     }
+
     const best = findBestMatch(entries, wanted);
     if (best) {
       return savePosterMatch(anime, {
         posterUrl: best.posterUrl,
         source: 'jikan',
         malId: Number(best.entry.mal_id) || undefined,
-        titles: [
-          best.entry.title_english,
-          best.entry.title_japanese,
-          best.entry.title_romaji,
-          ...(best.entry.title_synonyms || []),
-        ],
+        titles: candidateTitles(best.entry),
       });
     }
   }
 
-  // Fallback: AniList (also covers networks where Jikan is unreachable).
-  try {
-    const media = await anilistSearch(queries[0]);
-    if (media) {
-      const titles = [
-        media.title?.english,
-        media.title?.native,
-        media.title?.romaji,
-        ...(media.synonyms || []),
-      ].filter(Boolean);
-      const score = Math.max(...wanted.map((title) => Math.max(
-        0,
-        ...titles.map((candidate) => scorePair(normalizeTitle(title), normalizeTitle(candidate)))
-      )));
-      const posterUrl = media.coverImage?.extraLarge || media.coverImage?.large || media.coverImage?.medium || '';
-      if (posterUrl && score >= MATCH_THRESHOLD) {
-        return savePosterMatch(anime, {
-          posterUrl,
-          source: 'anilist',
-          anilistId: Number(media.id) || undefined,
-          titles,
-        });
-      }
-    }
-  } catch {
-    // Fall through to existing image.
-  }
-  void jikanFailed;
   return null;
 }
 
+async function markLookupAttempted(anime) {
+  const attemptedAt = new Date();
+  anime.posterLookupAttemptedAt = attemptedAt;
+  await Anime.updateOne(
+    { _id: anime._id },
+    { $set: { posterLookupAttemptedAt: attemptedAt } },
+  );
+}
+
+function isLookupCoolingDown(anime) {
+  const attemptedAt = new Date(anime?.posterLookupAttemptedAt || 0).getTime();
+  return Number.isFinite(attemptedAt) && Date.now() - attemptedAt < LOOKUP_COOLDOWN_MS;
+}
+
+function resolvePosterInQueue(anime) {
+  const task = lookupQueue.then(() => resolvePoster(anime));
+  lookupQueue = task.catch(() => {});
+  return task;
+}
+
 /**
- * Return the stored official poster when available; otherwise look it up on
- * Jikan, persist the match, and return it. Falls back to the current image.
+ * Return the stored poster when safe; otherwise look it up and persist only a
+ * confident AniList/Jikan match.
  */
 async function getAnimePoster(anime, { force = false } = {}) {
   if (!anime) return '';
-  if (!force && anime.posterUrl && !needsPoster(anime)) return anime.posterUrl;
+  if (anime.posterSource === 'manual') return anime.posterUrl || '';
+  if (!force && !needsPoster(anime)) return anime.posterUrl || '';
+  if (!force && isLookupCoolingDown(anime)) return anime.posterUrl || '';
   const key = String(anime._id || anime.animeId || anime.name);
   if (inFlight.has(key)) return inFlight.get(key);
   const task = (async () => {
     try {
-      const resolved = await resolvePoster(anime);
+      const resolved = await resolvePosterInQueue(anime);
+      if (!resolved) await markLookupAttempted(anime);
       return resolved || anime.posterUrl || '';
     } catch (error) {
       console.error(`Poster lookup failed for ${anime.name}: ${error.message}`);
+      try {
+        await markLookupAttempted(anime);
+      } catch (saveError) {
+        console.error(`Could not record poster lookup for ${anime.name}: ${saveError.message}`);
+      }
       return anime.posterUrl || '';
     } finally {
       inFlight.delete(key);
@@ -222,10 +280,9 @@ async function getAnimePoster(anime, { force = false } = {}) {
 }
 
 async function fillMissingPosters(animeDocs = []) {
-  for (const anime of animeDocs) {
-    if (needsPoster(anime)) {
-      await getAnimePoster(anime).catch(() => {});
-    }
+  const missing = animeDocs.filter(needsPoster).slice(0, MAX_BACKGROUND_LOOKUPS);
+  for (const anime of missing) {
+    await getAnimePoster(anime);
   }
 }
 
@@ -234,5 +291,5 @@ module.exports = {
   fillMissingPosters,
   needsPoster,
   isYouTubeThumb,
-  _internals: { normalizeTitle, scorePair, pickPoster, findBestMatch },
+  _internals: { normalizeTitle, scorePair, pickPoster, findBestMatch, isEpisodeThumbnail },
 };
