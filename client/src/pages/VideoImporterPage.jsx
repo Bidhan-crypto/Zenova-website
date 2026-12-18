@@ -773,7 +773,7 @@ function VideoImporterPage() {
           <span className={config.youtubeConfigured ? 'zn-badge zn-badge-soft zn-importer-status-success' : 'zn-badge zn-badge-soft zn-importer-status-warn'}>
             YouTube API {config.youtubeConfigured ? 'configured' : 'not configured'}
           </span>
-          <span className="zn-badge zn-badge-soft zn-importer-status-success">
+          <span className="zn-badge zn-badge-soft">
             Facebook metadata via oEmbed
           </span>
         </div>
@@ -910,7 +910,7 @@ function VideoImporterPage() {
                             ? 'Facebook playback is unavailable in Zenova.'
                             : playbackStatus === 'available'
                               ? 'Playback manually confirmed after testing the preview.'
-                              : 'Metadata retrieved — playback not verified.'}
+                              : 'Metadata retrieved — playback not verified. If Facebook refuses the preview, playback is unavailable in Zenova.'}
                         </p>
                         {video.playbackStatus !== 'unavailable' ? (
                           <div className="zn-importer-fb-playback-checks">
@@ -1244,7 +1244,13 @@ function VideoImporterPage() {
                           </td>
                           <td>{formatDuration(video.durationSeconds)}</td>
                           <td>{video.channelTitle || '—'}</td>
-                          <td>{video.playbackStatus === 'available' ? <span className="zn-badge zn-badge-soft zn-importer-status-success">Playable</span> : <span className="zn-badge zn-badge-soft zn-importer-status-danger">Unavailable</span>}</td>
+                          <td>
+                            {video.playbackStatus === 'available'
+                              ? <span className="zn-badge zn-badge-soft zn-importer-status-success">Confirmed</span>
+                              : video.playbackStatus === 'unknown'
+                                ? <span className="zn-badge zn-badge-soft zn-importer-status-warn">Not verified</span>
+                                : <span className="zn-badge zn-badge-soft zn-importer-status-danger">Unavailable</span>}
+                          </td>
                           <td>
                             {video.duplicate ? (
                               <span className="zn-badge zn-badge-soft zn-importer-status-warn">DUPLICATE</span>

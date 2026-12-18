@@ -151,7 +151,7 @@ const AnimePlayer = ({
               ? 'Facebook refused playback in Zenova.'
               : facebookPlaybackConfirmed
                 ? 'An administrator confirmed that this Facebook preview played during import.'
-                : 'Metadata retrieved — playback not verified. Facebook may refuse this embed.'}
+                : 'Metadata retrieved — playback not verified. If Facebook refuses this embed, playback is unavailable in Zenova.'}
             {source.watchUrl ? (
               <>
                 {' '}

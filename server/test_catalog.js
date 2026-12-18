@@ -101,37 +101,29 @@ test('summarizeAnime never produces duplicate collections for one anime document
 });
 
 test('Facebook playback is unverified unless an admin explicitly confirmed it', () => {
-  const summary = summarizeAnime({
-    animeId: 'facebook-playback',
+  const summarizeFacebookEpisode = (externalVideoId, playbackConfirmed) => summarizeAnime({
+    animeId: `facebook-${externalVideoId}`,
     name: 'Facebook Playback',
     seasons: [{
       seasonNumber: 1,
-      episodes: [
-        episode({
-          provider: 'facebook',
-          externalVideoId: 'legacy-video',
-          playbackStatus: 'available',
-          playbackConfirmed: false,
-          authorizationConfirmed: true,
-          importedBy: 'admin-id',
-        }),
-        episode({
-          episodeNumber: 2,
-          provider: 'facebook',
-          externalVideoId: 'confirmed-video',
-          playbackStatus: 'available',
-          playbackConfirmed: true,
-          authorizationConfirmed: true,
-          importedBy: 'admin-id',
-        }),
-      ],
+      episodes: [episode({
+        provider: 'facebook',
+        externalVideoId,
+        playbackStatus: 'available',
+        playbackConfirmed,
+        authorizationConfirmed: true,
+        importedBy: 'admin-id',
+      })],
     }],
-  }, new Set());
+  }, new Set()).firstEpisode;
 
-  assert.equal(summary.firstEpisode.playbackStatus, 'unknown');
-  assert.equal(summary.firstEpisode.playbackConfirmed, false);
-  assert.equal(summary.latestEpisode.playbackStatus, 'available');
-  assert.equal(summary.latestEpisode.playbackConfirmed, true);
+  const legacyEpisode = summarizeFacebookEpisode('legacy-video', false);
+  assert.equal(legacyEpisode.playbackStatus, 'unknown');
+  assert.equal(legacyEpisode.playbackConfirmed, false);
+
+  const confirmedEpisode = summarizeFacebookEpisode('confirmed-video', true);
+  assert.equal(confirmedEpisode.playbackStatus, 'available');
+  assert.equal(confirmedEpisode.playbackConfirmed, true);
 });
 
 test('summarizeAnime omits budget fields while keeping collection metadata', () => {

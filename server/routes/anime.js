@@ -137,11 +137,24 @@ router.get('/search/:query', async (req, res) => {
     const page = parsePageValue(req.query.page, 1);
     const limit = parsePageValue(req.query.limit, 20, 100);
     const channelIds = await getAuthorizedChannelIds();
-    // Search Zenova's own catalogue by name first. Availability is resolved
-    // per anime, so a local anime without playable episodes is still
-    // returned (and shown as unavailable) rather than hidden.
+    // Search the same published, playable collection used by Browse and Home.
+    // Match any catalogue title variant before consulting external providers.
+    const titleMatch = { $regex: escapeRegex(query), $options: 'i' };
     const filter = {
-      name: { $regex: escapeRegex(query), $options: 'i' },
+      $and: [
+        getPublishedAnimeFilter(channelIds),
+        {
+          $or: [
+            { name: titleMatch },
+            { englishTitle: titleMatch },
+            { romajiTitle: titleMatch },
+            { japaneseTitle: titleMatch },
+            { alternativeTitles: titleMatch },
+            { description: titleMatch },
+            { genres: titleMatch },
+          ],
+        },
+      ],
     };
     const [documents, total] = await Promise.all([
       Anime.find(filter)
@@ -152,9 +165,7 @@ router.get('/search/:query', async (req, res) => {
       Anime.countDocuments(filter),
     ]);
 
-    let anime = wantsSummary(req.query.summary)
-      ? summarizeList(documents, channelIds)
-      : documents;
+    const anime = summarizeList(documents, channelIds);
 
     // Zenova's own database is searched first. External providers are only
     // consulted when nothing was found locally.
