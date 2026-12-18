@@ -41,6 +41,10 @@ const episodeSchema = new mongoose.Schema({
     enum: ['available', 'unavailable', 'unknown'],
     default: 'available'
   },
+  playbackConfirmed: {
+    type: Boolean,
+    default: false
+  },
   authorizationConfirmed: {
     type: Boolean,
     default: false

@@ -202,8 +202,6 @@ async function enrichCandidate(candidate, animeDocs) {
       && (!channel.permissionExpiresAt || new Date(channel.permissionExpiresAt) > new Date())) {
       sourceAuthorization = 'authorized-channel';
     }
-  } else if (candidate.provider === 'facebook' && candidate.metadataStatus === 'ok') {
-    sourceAuthorization = 'oembed-verified';
   } else if (candidate.provider === 'external') {
     sourceAuthorization = 'embed-domain-authorized';
   }
@@ -372,9 +370,10 @@ async function performImport(user, payload, importSource, context = {}) {
     }
   } else if (meta.playbackStatus === 'unavailable') {
     throw httpError(409, 'VIDEO_UNAVAILABLE', meta.playbackReason);
-    // playable when Facebook confirms it is public/embeddable via oEmbed;
-    // otherwise the admin's explicit confirmation covers unverifiable playback.
   }
+  const playbackStatus = provider === 'facebook'
+    ? (payload.playbackConfirmed === true ? 'available' : 'unknown')
+    : (meta.playbackStatus || 'unknown');
 
   // Run anime identification server-side using the freshly fetched metadata.
   const animeDocs = context.animeDocs || await loadAnimeDocs();
@@ -578,7 +577,8 @@ async function performImport(user, payload, importSource, context = {}) {
     videoUrl: sourceUrl,
     sourceUrl,
     embedReference: meta.embedReference,
-    playbackStatus: 'available',
+    playbackStatus,
+    playbackConfirmed: provider === 'facebook' && playbackStatus === 'available',
     importSource,
     importedBy: user.id,
     importedByUsername: user.username,
@@ -599,7 +599,8 @@ async function performImport(user, payload, importSource, context = {}) {
     externalVideoId,
     sourceUrl,
     embedReference: meta.embedReference,
-    playbackStatus: 'available',
+    playbackStatus,
+    playbackConfirmed: provider === 'facebook' && playbackStatus === 'available',
     language: LANGUAGE_LABELS[detectedLanguage] || 'Japanese',
     ...( ['hi', 'ja', 'en'].includes(detectedLanguage) ? { titleLanguage: detectedLanguage } : {}),
     description,

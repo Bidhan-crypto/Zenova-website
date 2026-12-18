@@ -33,7 +33,13 @@ const AnimePlayer = ({
   }, [embedUrl]);
 
   const title = `${animeTitle || 'Anime'} season ${seasonNumber} episode ${episodeNumber}`;
-  const isEmbed = source.kind === 'youtube' || source.kind === 'facebook' || source.kind === 'external';
+  const facebookPlaybackConfirmed = source.kind === 'facebook'
+    && episode?.playbackStatus === 'available'
+    && episode?.playbackConfirmed === true;
+  const facebookPlaybackUnavailable = source.kind === 'facebook' && episode?.playbackStatus === 'unavailable';
+  const isEmbed = source.kind === 'youtube'
+    || (source.kind === 'facebook' && !facebookPlaybackUnavailable)
+    || source.kind === 'external';
   const externalLabel = source.kind === 'youtube'
     ? 'Watch on YouTube'
     : source.kind === 'facebook'
@@ -86,8 +92,10 @@ const AnimePlayer = ({
             <span className="zn-player-empty-icon" aria-hidden="true">
               <Clapperboard size={26} />
             </span>
-            <h3>{source.kind === 'unsupported' ? 'Playback source not supported' : 'Playback unavailable'}</h3>
-            <p>{source.reason || 'This episode does not have a playable video source yet.'}</p>
+            <h3>{facebookPlaybackUnavailable ? 'Facebook refused playback' : source.kind === 'unsupported' ? 'Playback source not supported' : 'Playback unavailable'}</h3>
+            <p>{facebookPlaybackUnavailable
+              ? episode.playbackReason || 'This video cannot be played in Zenova’s Facebook embed.'
+              : source.reason || 'This episode does not have a playable video source yet.'}</p>
           </div>
         ) : null}
       </div>
@@ -96,7 +104,7 @@ const AnimePlayer = ({
         <div className="zn-player-now">
           <span className="zn-player-live" aria-hidden="true" />
           <div>
-            <p>{isEmbed ? 'Now playing' : source.kind === 'html5' ? 'Zenova HTML5 player' : 'Now playing'}</p>
+            <p>{facebookPlaybackUnavailable ? 'Playback unavailable' : isEmbed ? 'Now playing' : source.kind === 'html5' ? 'Zenova HTML5 player' : 'Now playing'}</p>
             <strong>{animeTitle}</strong>
             <span>Season {seasonNumber} · Episode {episodeNumber}</span>
           </div>
@@ -137,10 +145,24 @@ const AnimePlayer = ({
       </div>
 
       <p className="zn-player-hint">
-        {isEmbed
+        {source.kind === 'facebook' ? (
+          <>
+            {facebookPlaybackUnavailable
+              ? 'Facebook refused playback in Zenova.'
+              : facebookPlaybackConfirmed
+                ? 'An administrator confirmed that this Facebook preview played during import.'
+                : 'Metadata retrieved — playback not verified. Facebook may refuse this embed.'}
+            {source.watchUrl ? (
+              <>
+                {' '}
+                <a href={source.watchUrl} target="_blank" rel="noreferrer">Watch original video on Facebook</a>.
+              </>
+            ) : null}
+          </>
+        ) : isEmbed
           ? source.kind === 'external'
             ? 'Playback uses an administrator-authorized external watch page. Zenova does not extract or bypass protected media streams.'
-            : `Playback uses the official ${source.kind === 'youtube' ? 'YouTube' : 'Facebook'} embedded player. If the video does not start, it may be private, removed, or restricted from embedding by the rights holder.`
+            : `Playback uses the official YouTube embedded player. If the video does not start, it may be private, removed, or restricted from embedding by the rights holder.`
           : source.kind === 'html5'
             ? "Direct stream playback uses Zenova's HTML5 player with play/pause, seeking, volume, speed and fullscreen controls."
             : 'Choose another episode or check back later when a supported playback source is available.'}

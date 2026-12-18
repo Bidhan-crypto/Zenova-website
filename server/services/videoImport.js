@@ -434,7 +434,6 @@ async function fetchFacebookMetadata(sourceUrl, externalVideoId) {
     durationSeconds: 0,
     publishedAt: null,
     canonicalUrl: '',
-    publicEmbed: false,
     graphWarning: '',
   };
 
@@ -451,8 +450,8 @@ async function fetchFacebookMetadata(sourceUrl, externalVideoId) {
     try { data = await response.json(); } catch { data = null; }
     if (!response.ok || data?.error) {
       const code = data?.error?.code;
-      let reason = 'Facebook did not provide oEmbed data for this link. It may be private, deleted, or login-restricted.';
-      if (code === 100) reason = 'Facebook reports that this video does not exist or is not public. It may be deleted, private, or login-restricted.';
+      let reason = 'Facebook did not provide oEmbed metadata for this link. This does not confirm whether playback is available.';
+      if (code === 100) reason = 'Meta oEmbed could not retrieve metadata (error 100). This does not confirm whether the video is deleted or playable.';
       else if (code === 200) reason = 'Facebook denied metadata access for this link. The video may be private or restricted.';
       else if (code === 190) reason = 'Meta rejected the oEmbed request (error 190).';
       result.reason = reason;
@@ -461,7 +460,6 @@ async function fetchFacebookMetadata(sourceUrl, externalVideoId) {
       const fromHtml = facebookHtmlMetadata(oembedHtml);
       const cite = /<blockquote[^>]*\bcite="([^"]+)"/i.exec(oembedHtml)?.[1] || '';
       result.canonicalUrl = stripHtmlText(cite);
-      result.publicEmbed = /class=["']fb-video["']|plugins\/video\.php/i.test(oembedHtml);
       const description = sanitizeText(fromHtml.description, 5000);
       result.description = description;
       result.title = sanitizeText(data.title || description.slice(0, 300), 300);
@@ -497,7 +495,9 @@ async function fetchFacebookMetadata(sourceUrl, externalVideoId) {
       if (!response.ok || data?.error) {
         const err = data?.error || {};
         const message = sanitizeText(redact(err.message || 'request rejected'), 200);
-        result.graphWarning = `Meta Graph API metadata unavailable (${err.code ? `error ${err.code}: ` : ''}${message}). Thumbnail and duration stay optional; import is not blocked.`;
+        result.graphWarning = Number(err.code) === 100
+          ? 'Meta Graph API error 100 prevented optional metadata retrieval. This does not establish that the video is deleted; import is not blocked.'
+          : `Meta Graph API metadata unavailable (${err.code ? `error ${err.code}: ` : ''}${message}). Thumbnail and duration stay optional; import is not blocked.`;
       } else {
         if (data?.title) {
           const graphTitle = sanitizeText(redact(data.title), 300);
@@ -524,7 +524,6 @@ async function fetchFacebookMetadata(sourceUrl, externalVideoId) {
           if (!Number.isNaN(parsed.getTime())) result.publishedAt = parsed.toISOString();
         }
         if (data?.permalink_url) result.canonicalUrl = sanitizeText(data.permalink_url, 2048);
-        if (!result.publicEmbed) result.publicEmbed = true;
         if (!result.title && result.description) result.title = result.description.slice(0, 300);
         result.status = 'ok';
       }
@@ -537,35 +536,26 @@ async function fetchFacebookMetadata(sourceUrl, externalVideoId) {
   return result;
 }
 
-async function checkFacebookPlayback(embedReference, externalVideoId, oembedConfirmed) {
+async function checkFacebookPlayback(embedReference) {
   try {
     const response = await fetch(embedReference, { signal: AbortSignal.timeout(10000) });
     const body = await response.text();
-    const unavailable = /this content isn't available|content isn't available|content is unavailable|video unavailable|video has been removed|not available for embedding|isn't available right now/i.test(body);
+    const unavailable = /this content isn't available|content isn't available|content is unavailable|video unavailable|video has been removed|not available for embedding|isn't available right now|can(?:'|&apos;|&#0?39;)t be embedded|cannot be embedded|may contain content owned by someone else/i.test(body);
     if (unavailable || [400, 403, 404, 410].includes(response.status)) {
       return {
         status: 'unavailable',
-        reason: 'Facebook’s embedded player reports that this video is private, removed, restricted, or not permitted to embed.',
+        reason: 'Facebook refused to play this embed. The video may be restricted or not permitted to embed; watch the original on Facebook.',
       };
-    }
-    if (response.ok) {
-      const videoReference = new RegExp(`"video_id"\\s*:\\s*"?${externalVideoId}"?`).test(body);
-      // A successful public oEmbed response carrying an fb-video/plugins
-      // player payload is Meta confirming the video is public and embeddable;
-      // Facebook's player bootstrap page does not always list the raw id.
-      if (videoReference || oembedConfirmed) {
-        return { status: 'available', reason: '' };
-      }
     }
     return {
       status: 'unknown',
-      reason: 'Facebook’s player page responded without an availability error, but playback could not be confirmed server-side. The official Facebook player will still be embedded.',
+      reason: 'Facebook returned an embed page, but its cross-origin player does not expose playback status to Zenova. Test the preview to confirm playback.',
     };
   } catch (error) {
     const detail = error?.cause?.code || error?.name || 'network error';
     return {
       status: 'unknown',
-      reason: `Facebook’s embedded player could not be reached to verify playback (${detail}). The official Facebook player will still be embedded.`,
+      reason: `Facebook’s embed page could not be reached to verify playback (${detail}).`,
     };
   }
 }
@@ -604,7 +594,7 @@ async function fetchFacebookVideo(parsed) {
   };
 
   const metadata = await fetchFacebookMetadata(sourceUrl, externalVideoId);
-  const playback = await checkFacebookPlayback(embedReference, externalVideoId, metadata.publicEmbed);
+  const playback = await checkFacebookPlayback(embedReference);
   const animeMeta = extractAnimeMetadata({
     title: metadata.title || '',
     description: metadata.description || '',
@@ -618,7 +608,7 @@ async function fetchFacebookVideo(parsed) {
   const warnings = [];
   if (metadata.graphWarning) warnings.push(metadata.graphWarning);
   if (metadata.status === 'unavailable' && playback.status !== 'unavailable') {
-    warnings.push(`${metadata.reason} You can still add the video if it plays in the preview and you confirm authorization.`);
+    warnings.push(`${metadata.reason} Playback status is checked separately.`);
   }
 
   return {
@@ -633,9 +623,9 @@ async function fetchFacebookVideo(parsed) {
     playbackReason: playback.reason,
     embeddable: playback.status === 'available',
     metadataStatus: metadata.status,
-    unavailableReason: playback.status === 'unavailable'
-      ? playback.reason
-      : (metadata.status === 'unavailable' ? metadata.reason : ''),
+    metadataReason: metadata.reason,
+    embedStatus: embedReference ? 'generated' : 'unavailable',
+    unavailableReason: playback.status === 'unavailable' ? playback.reason : '',
     missingMetadataFields,
     warnings,
     animeTitle: animeMeta.animeTitle || '',

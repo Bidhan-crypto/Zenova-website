@@ -401,8 +401,8 @@ function SourcesPanel() {
         </div>
         <div className="zn-importer-config-card">
           <strong>Facebook (Meta oEmbed)</strong>
-          <span className="zn-importer-status-success-text">Public oEmbed; no access token required</span>
-          <small>{data.integrations.facebook.note}</small>
+          <span className="zn-importer-status-success-text">Metadata retrieval only</span>
+          <small>{data.integrations.facebook.note} oEmbed does not confirm playback or embedding permission.</small>
         </div>
       </div>
       <p className="zn-muted">
@@ -470,6 +470,7 @@ function VideoImporterPage() {
   const [fetching, setFetching] = useState(false);
   const [fetchError, setFetchError] = useState('');
   const [preview, setPreview] = useState(null);
+  const [facebookPlaybackStatus, setFacebookPlaybackStatus] = useState('unknown');
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState(null);
   const [importSuccess, setImportSuccess] = useState(null);
@@ -511,9 +512,15 @@ function VideoImporterPage() {
       setManualAnimeTitle('');
       setManualLanguage('hi');
       setExternalConfirm({ authorization: false, embed: false });
+      setFacebookPlaybackStatus('unknown');
       return;
     }
     const detected = preview.identification || {};
+    setFacebookPlaybackStatus(
+      preview.video?.provider === 'facebook' && preview.video.playbackStatus === 'unavailable'
+        ? 'unavailable'
+        : 'unknown'
+    );
     setManualSeasonNumber(detected.seasonNumber != null ? String(detected.seasonNumber) : '');
     setManualEpisodeNumber(detected.episodeNumber != null ? String(detected.episodeNumber) : '');
     setManualAnimeTitle(detected.animeTitle || detected.matchedAnime?.name || '');
@@ -589,6 +596,9 @@ function VideoImporterPage() {
         ...(episodeNumber != null ? { episodeNumber } : {}),
         ...(language ? { language } : {}),
         videoTitle: videoMeta.title || '',
+        ...(videoMeta.provider === 'facebook'
+          ? { playbackConfirmed: facebookPlaybackStatus === 'available' }
+          : {}),
         ...(videoMeta.provider === 'external'
           ? { authorizationConfirmed: externalConfirm.authorization, embedConfirmed: externalConfirm.embed }
           : {}),
@@ -731,6 +741,9 @@ function VideoImporterPage() {
   const video = preview?.video;
   const identification = preview?.identification;
   const duplicate = preview?.duplicate;
+  const playbackStatus = video?.provider === 'facebook'
+    ? (video.playbackStatus === 'unavailable' ? 'unavailable' : facebookPlaybackStatus)
+    : video?.playbackStatus;
   const identityComplete = Boolean(
     identification?.matchedAnime
     && Number.isInteger(identification.seasonNumber)
@@ -738,13 +751,12 @@ function VideoImporterPage() {
     && Number.isInteger(identification.episodeNumber)
     && identification.episodeNumber >= 1
   );
-  // A missing thumbnail/duration never blocks import. Facebook videos are
-  // only blocked when Meta explicitly reports the content is unavailable;
-  // an inconclusive server-side player probe is covered by admin confirmation.
+  // A missing thumbnail/duration never blocks import. Facebook playback stays
+  // unknown until an administrator tests the preview or marks it unavailable.
   const canAddVideo = Boolean(
     video
     && !duplicate
-    && video.playbackStatus !== 'unavailable'
+    && playbackStatus !== 'unavailable'
   );
 
   return (
@@ -762,7 +774,7 @@ function VideoImporterPage() {
             YouTube API {config.youtubeConfigured ? 'configured' : 'not configured'}
           </span>
           <span className="zn-badge zn-badge-soft zn-importer-status-success">
-            Facebook public oEmbed
+            Facebook metadata via oEmbed
           </span>
         </div>
       </header>
@@ -847,7 +859,7 @@ function VideoImporterPage() {
                 ) : null}
                 {video.metadataStatus === 'unavailable' ? (
                   <p className="zn-admin-warning" role="alert">
-                    <AlertTriangle size={15} aria-hidden="true" /> {video.unavailableReason}
+                    <AlertTriangle size={15} aria-hidden="true" /> {video.metadataReason || 'Facebook metadata could not be retrieved. Playback status is checked separately.'}
                   </p>
                 ) : null}
                 {video.provider === 'facebook' && video.metadataStatus !== 'unavailable' && video.missingMetadataFields?.length ? (
@@ -867,27 +879,79 @@ function VideoImporterPage() {
                       <span className="zn-importer-thumb zn-importer-thumb-empty"><PlayCircle size={28} /></span>
                     )}
                     <div className="zn-player-frame zn-importer-player">
-                      <iframe
-                        className="zn-player-iframe is-loaded"
-                        style={{ opacity: 1 }}
-                        src={video.embedReference}
-                        title={`${video.title || 'Video'} preview`}
-                        loading="lazy"
-                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                        referrerPolicy="strict-origin-when-cross-origin"
-                        allowFullScreen
-                      />
+                      {video.provider === 'facebook' && playbackStatus === 'unavailable' ? (
+                        <div className="zn-player-empty" role="alert">
+                          <span className="zn-player-empty-icon" aria-hidden="true"><AlertTriangle size={26} /></span>
+                          <h3>Facebook refused playback</h3>
+                          <p>{video.playbackStatus === 'unavailable'
+                            ? video.playbackReason || 'This video cannot be played in Zenova’s Facebook embed.'
+                            : 'You marked this Facebook preview as unavailable.'}</p>
+                        </div>
+                      ) : (
+                        <iframe
+                          className="zn-player-iframe is-loaded"
+                          style={{ opacity: 1 }}
+                          src={video.embedReference}
+                          title={`${video.title || 'Video'} preview`}
+                          loading="lazy"
+                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                          referrerPolicy="strict-origin-when-cross-origin"
+                          allowFullScreen
+                        />
+                      )}
                     </div>
+                    {video.provider === 'facebook' ? (
+                      <div className="zn-importer-fb-playback" aria-live="polite">
+                        <p
+                          className={playbackStatus === 'unavailable' ? 'zn-admin-warning' : 'zn-muted'}
+                          role={playbackStatus === 'unavailable' ? 'alert' : 'status'}
+                        >
+                          {playbackStatus === 'unavailable'
+                            ? 'Facebook playback is unavailable in Zenova.'
+                            : playbackStatus === 'available'
+                              ? 'Playback manually confirmed after testing the preview.'
+                              : 'Metadata retrieved — playback not verified.'}
+                        </p>
+                        {video.playbackStatus !== 'unavailable' ? (
+                          <div className="zn-importer-fb-playback-checks">
+                            <label className="zn-importer-inline-check">
+                              <input
+                                type="checkbox"
+                                checked={playbackStatus === 'available'}
+                                disabled={importing || Boolean(importSuccess)}
+                                onChange={(event) => setFacebookPlaybackStatus(event.target.checked ? 'available' : 'unknown')}
+                              />
+                              I watched the preview play successfully
+                            </label>
+                            <label className="zn-importer-inline-check">
+                              <input
+                                type="checkbox"
+                                checked={playbackStatus === 'unavailable'}
+                                disabled={importing || Boolean(importSuccess)}
+                                onChange={(event) => setFacebookPlaybackStatus(event.target.checked ? 'unavailable' : 'unknown')}
+                              />
+                              Facebook refused playback
+                            </label>
+                          </div>
+                        ) : null}
+                        <a href={video.sourceUrl} target="_blank" rel="noreferrer">
+                          Watch original video on Facebook
+                        </a>
+                      </div>
+                    ) : null}
                   </div>
                   <dl className="zn-importer-facts">
                     <div><dt>Channel / Page</dt><dd>{video.channelTitle || 'Not detected'}</dd></div>
                     <div><dt>Description</dt><dd>{video.description || 'Not detected'}</dd></div>
                     <div><dt>Duration</dt><dd>{formatDuration(video.durationSeconds)}</dd></div>
                     <div><dt>Published</dt><dd>{formatDate(video.publishedAt)}</dd></div>
-                    <div><dt>Original URL</dt><dd><a href={video.sourceUrl} target="_blank" rel="noreferrer">{video.sourceUrl}</a></dd></div>
-                    <div><dt>Metadata</dt><dd>{video.metadataStatus === 'ok' ? 'Retrieved' : video.metadataStatus === 'partial' ? 'Partial' : 'Unavailable'}</dd></div>
-                    <div><dt>Playback</dt><dd>{video.playbackStatus === 'available' ? (video.provider === 'facebook' ? 'Public embeddable video confirmed by Facebook oEmbed / player' : 'Embedded player confirmed the video') : video.playbackStatus === 'unknown' ? (video.playbackReason || 'Could not verify playback; the official player will still be embedded') : (video.playbackReason || 'Unavailable / not embeddable')}</dd></div>
-                    <div><dt>Source authorization</dt><dd>{preview.sourceAuthorization === 'authorized-channel' ? 'Verified channel in Zenova' : preview.sourceAuthorization === 'oembed-verified' ? 'Meta oEmbed verified' : preview.sourceAuthorization === 'embed-domain-authorized' ? 'Administrator-approved embed domain' : 'Requires your confirmation'}</dd></div>
+                    <div><dt>Original URL</dt><dd><a href={video.sourceUrl} target="_blank" rel="noreferrer">{video.provider === 'facebook' ? 'Watch original video on Facebook' : video.sourceUrl}</a></dd></div>
+                    <div><dt>Metadata</dt><dd>{video.metadataStatus === 'ok' ? 'Retrieved' : video.metadataStatus === 'partial' ? 'Partial' : 'Unavailable'}{video.metadataReason ? ` — ${video.metadataReason}` : ''}</dd></div>
+                    {video.provider === 'facebook' ? (
+                      <div><dt>Embed</dt><dd>{video.embedStatus === 'generated' ? 'Official Facebook embed URL generated; playback and permission are not confirmed' : 'Embed URL unavailable'}</dd></div>
+                    ) : null}
+                    <div><dt>Playback</dt><dd>{playbackStatus === 'available' ? 'Manually confirmed by an administrator after testing the preview' : playbackStatus === 'unknown' ? 'Metadata retrieved — playback not verified' : (video.playbackReason || 'Playback was marked unavailable after testing the preview')}</dd></div>
+                    <div><dt>Source authorization</dt><dd>{video.provider === 'facebook' ? 'oEmbed retrieves metadata only; it does not verify playback or embedding permission' : preview.sourceAuthorization === 'authorized-channel' ? 'Verified channel in Zenova' : preview.sourceAuthorization === 'embed-domain-authorized' ? 'Administrator-approved embed domain' : 'Requires your confirmation'}</dd></div>
                     <div><dt>Detected anime</dt><dd>{identification?.animeTitle || 'Not detected'}</dd></div>
                     <div><dt>Detected episode</dt><dd>{identification?.episodeNumber ? `Season ${identification.seasonNumber ?? 1} · Episode ${identification.episodeNumber}` : 'Not detected — enter manually below'}</dd></div>
                     <div><dt>Detected language</dt><dd>{languageLabel(identification?.language || '') || 'Unknown'}</dd></div>
@@ -1032,13 +1096,16 @@ function VideoImporterPage() {
                   <div className="zn-panel-head">
                     <div>
                       <p className="zn-eyebrow">Import requirements</p>
-                      <h2>{video.playbackStatus === 'unavailable' ? 'Video not playable' : 'Cannot add yet'}</h2>
+                      <h2>{playbackStatus === 'unavailable' ? 'Video not playable' : playbackStatus === 'unknown' ? 'Metadata retrieved — playback not verified' : 'Cannot add yet'}</h2>
                     </div>
                   </div>
                   <p className="zn-admin-warning" role="alert">
-                    {video.playbackStatus === 'unavailable'
-                      ? (video.playbackReason || 'Facebook reports that this video is not available for embedding.')
+                    {playbackStatus === 'unavailable'
+                      ? (video.playbackReason || 'Playback was marked unavailable after testing the preview.')
                       : 'This video cannot be added right now.'}
+                    {video.provider === 'facebook' ? (
+                      <> <a href={video.sourceUrl} target="_blank" rel="noreferrer">Watch original video on Facebook</a>.</>
+                    ) : null}
                   </p>
                 </section>
               ) : null}

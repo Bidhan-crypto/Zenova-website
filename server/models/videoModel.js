@@ -175,6 +175,10 @@ const videoSchema = new mongoose.Schema({
     enum: ['available', 'unavailable', 'unknown'],
     default: 'unknown',
   },
+  playbackConfirmed: {
+    type: Boolean,
+    default: false,
+  },
   importSource: {
     type: String,
     enum: ['discovery', 'manual', 'playlist'],

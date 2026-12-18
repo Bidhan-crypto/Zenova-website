@@ -219,8 +219,10 @@ test('playlist fetching paginates with nextPageToken and reports missing episode
   }
 });
 
-test('Facebook metadata uses tokenless Graph oEmbed and extracts post details independently of playback', async () => {
+test('Facebook oEmbed metadata and generated embed do not confirm playback', async () => {
   const realFetch = global.fetch;
+  const previousMetaKey = process.env.META_API_KEY;
+  delete process.env.META_API_KEY;
   const requests = [];
   global.fetch = async (url) => {
     requests.push(String(url));
@@ -247,7 +249,10 @@ test('Facebook metadata uses tokenless Graph oEmbed and extracts post details in
     assert.equal(result.title, '# bule box # season 2 episode 10 in hindi dubbed #Aniuniverse# Anime edit #');
     assert.equal(result.channelTitle, 'Ani Universe');
     assert.equal(result.publishedAt, '2026-12-14T00:00:00.000Z');
-    assert.equal(result.playbackStatus, 'available');
+    assert.equal(result.playbackStatus, 'unknown');
+    assert.equal(result.embeddable, false);
+    assert.equal(result.embedStatus, 'generated');
+    assert.match(result.playbackReason, /does not expose playback status/i);
     assert.equal(result.animeTitle, 'bule box');
     assert.equal(result.seasonNumber, 2);
     assert.equal(result.episodeNumber, 10);
@@ -258,12 +263,16 @@ test('Facebook metadata uses tokenless Graph oEmbed and extracts post details in
     assert.ok(result.embedReference.startsWith('https://www.facebook.com/plugins/video.php'));
   } finally {
     global.fetch = realFetch;
+    if (previousMetaKey === undefined) delete process.env.META_API_KEY;
+    else process.env.META_API_KEY = previousMetaKey;
   }
 });
 
-test('Facebook metadata errors do not determine playback status', async () => {
+test('Facebook oEmbed error 100 does not imply the video is deleted or determine playback', async () => {
   const realFetch = global.fetch;
-  global.fetch = async (url) => String(url).startsWith('https://graph.facebook.com/')
+  const previousMetaKey = process.env.META_API_KEY;
+  delete process.env.META_API_KEY;
+  global.fetch = async (url) => String(url).includes('/oembed_video?')
     ? { ok: false, json: async () => ({ error: { code: 100, message: 'Unsupported get request.' } }) }
     : { ok: true, text: async () => `{"video_id":"4811801012477628"}` };
   try {
@@ -273,18 +282,57 @@ test('Facebook metadata errors do not determine playback status', async () => {
       sourceUrl: 'https://www.facebook.com/watch/?v=4811801012477628',
     });
     assert.equal(result.metadataStatus, 'unavailable');
-    assert.equal(result.playbackStatus, 'available');
-    assert.match(result.unavailableReason, /does not exist or is not public/i);
+    assert.equal(result.playbackStatus, 'unknown');
+    assert.equal(result.unavailableReason, '');
+    assert.match(result.metadataReason, /does not confirm whether the video is deleted or playable/i);
   } finally {
     global.fetch = realFetch;
+    if (previousMetaKey === undefined) delete process.env.META_API_KEY;
+    else process.env.META_API_KEY = previousMetaKey;
   }
 });
 
-test('Facebook player probe rejects a confirmed unavailable player independently of metadata', async () => {
+test('Facebook Graph API error 100 is separate from successful oEmbed metadata', async () => {
   const realFetch = global.fetch;
-  global.fetch = async (url) => String(url).startsWith('https://graph.facebook.com/')
-    ? { ok: true, json: async () => ({ title: 'Naruto Season 1 Episode 1' }) }
-    : { ok: false, status: 403, text: async () => 'This content is not available for embedding' };
+  const previousMetaKey = process.env.META_API_KEY;
+  process.env.META_API_KEY = 'test-meta-token';
+  global.fetch = async (url) => {
+    const requestUrl = String(url);
+    if (requestUrl.includes('/oembed_video?')) {
+      return { ok: true, json: async () => ({ title: 'Naruto Episode 1', html: '<div class="fb-video"></div>' }) };
+    }
+    if (requestUrl.includes('/4811801012477628?fields=')) {
+      return { ok: false, json: async () => ({ error: { code: 100, message: 'Unsupported get request.' } }) };
+    }
+    return { ok: true, text: async () => `{"video_id":"4811801012477628"}` };
+  };
+  try {
+    const result = await fetchFacebookVideo({
+      provider: 'facebook',
+      externalVideoId: '4811801012477628',
+      sourceUrl: 'https://www.facebook.com/watch/?v=4811801012477628',
+    });
+    assert.equal(result.metadataStatus, 'ok');
+    assert.equal(result.playbackStatus, 'unknown');
+    assert.ok(result.warnings.some((warning) => /Graph API error 100/.test(warning)));
+    assert.ok(result.warnings.some((warning) => /does not establish that the video is deleted/i.test(warning)));
+  } finally {
+    global.fetch = realFetch;
+    if (previousMetaKey === undefined) delete process.env.META_API_KEY;
+    else process.env.META_API_KEY = previousMetaKey;
+  }
+});
+
+test('Facebook playback probe reports the actual embed-refusal message as unavailable', async () => {
+  const realFetch = global.fetch;
+  const previousMetaKey = process.env.META_API_KEY;
+  delete process.env.META_API_KEY;
+  global.fetch = async (url) => String(url).includes('/oembed_video?')
+    ? { ok: true, json: async () => ({ title: 'Naruto Episode 1', html: '<div class="fb-video"></div>' }) }
+    : {
+        ok: true,
+        text: async () => "This video can't be embedded because it may contain content owned by someone else.",
+      };
   try {
     const result = await fetchFacebookVideo({
       provider: 'facebook',
@@ -293,9 +341,12 @@ test('Facebook player probe rejects a confirmed unavailable player independently
     });
     assert.equal(result.metadataStatus, 'ok');
     assert.equal(result.playbackStatus, 'unavailable');
-    assert.match(result.playbackReason, /private, removed, restricted, or not permitted/i);
+    assert.equal(result.embedStatus, 'generated');
+    assert.match(result.playbackReason, /Facebook refused to play this embed/i);
   } finally {
     global.fetch = realFetch;
+    if (previousMetaKey === undefined) delete process.env.META_API_KEY;
+    else process.env.META_API_KEY = previousMetaKey;
   }
 });
 
@@ -507,6 +558,8 @@ test('importer routes enforce roles and import a confirmed YouTube episode exact
     assert.equal(fakeAnime.seasons[0].episodes.length, 2);
     assert.equal(fakeAnime.seasons[0].episodes[1].provider, 'facebook');
     assert.equal(fakeAnime.seasons[0].episodes[1].externalVideoId, '4811801012477628');
+    assert.equal(fakeAnime.seasons[0].episodes[1].playbackStatus, 'unknown');
+    assert.equal(fakeAnime.seasons[0].episodes[1].playbackConfirmed, false);
 
     const facebookDuplicate = await fetch(`${base}/api/video-import/import`, {
       method: 'POST',
@@ -516,6 +569,24 @@ test('importer routes enforce roles and import a confirmed YouTube episode exact
     const facebookDuplicateBody = await facebookDuplicate.json();
     assert.equal(facebookDuplicate.status, 409);
     assert.equal(facebookDuplicateBody.code, 'DUPLICATE');
+
+    const confirmedFacebookImport = await fetch(`${base}/api/video-import/import`, {
+      method: 'POST',
+      headers: headers('admin-1'),
+      body: JSON.stringify({
+        provider: 'facebook',
+        externalVideoId: '12345678901',
+        sourceUrl: 'https://www.facebook.com/watch/?v=12345678901',
+        animeTitle: 'Naruto',
+        seasonNumber: 1,
+        episodeNumber: 18,
+        language: 'hi',
+        playbackConfirmed: true,
+      }),
+    });
+    assert.equal(confirmedFacebookImport.status, 201);
+    assert.equal(fakeAnime.seasons[0].episodes[2].playbackStatus, 'available');
+    assert.equal(fakeAnime.seasons[0].episodes[2].playbackConfirmed, true);
 
     // Manual anime-title override that resolves to an existing title matched
     // against the lean catalogue list must hydrate the Mongoose document
@@ -539,8 +610,8 @@ test('importer routes enforce roles and import a confirmed YouTube episode exact
     const manualTitleBody = await manualTitleImport.json();
     assert.equal(manualTitleImport.status, 201);
     assert.equal(manualTitleBody.watchPath, '/watch/naruto-abc123/1/17');
-    assert.equal(fakeAnime.seasons[0].episodes.length, 3);
-    assert.equal(fakeAnime.seasons[0].episodes[2].youtubeVideoId, 'manualTitle1');
+    assert.equal(fakeAnime.seasons[0].episodes.length, 4);
+    assert.equal(fakeAnime.seasons[0].episodes[3].youtubeVideoId, 'manualTitle1');
 
     selectedUser = { _id: 'admin-1', username: 'test-admin', email: 'admin@example.com', role: 'ADMIN' };
     const sourcesDenied = await fetch(`${base}/api/video-import/sources`, { headers: headers('admin-1') });

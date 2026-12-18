@@ -100,6 +100,40 @@ test('summarizeAnime never produces duplicate collections for one anime document
   assert.equal(summary.firstEpisode.episodeNumber, 13);
 });
 
+test('Facebook playback is unverified unless an admin explicitly confirmed it', () => {
+  const summary = summarizeAnime({
+    animeId: 'facebook-playback',
+    name: 'Facebook Playback',
+    seasons: [{
+      seasonNumber: 1,
+      episodes: [
+        episode({
+          provider: 'facebook',
+          externalVideoId: 'legacy-video',
+          playbackStatus: 'available',
+          playbackConfirmed: false,
+          authorizationConfirmed: true,
+          importedBy: 'admin-id',
+        }),
+        episode({
+          episodeNumber: 2,
+          provider: 'facebook',
+          externalVideoId: 'confirmed-video',
+          playbackStatus: 'available',
+          playbackConfirmed: true,
+          authorizationConfirmed: true,
+          importedBy: 'admin-id',
+        }),
+      ],
+    }],
+  }, new Set());
+
+  assert.equal(summary.firstEpisode.playbackStatus, 'unknown');
+  assert.equal(summary.firstEpisode.playbackConfirmed, false);
+  assert.equal(summary.latestEpisode.playbackStatus, 'available');
+  assert.equal(summary.latestEpisode.playbackConfirmed, true);
+});
+
 test('summarizeAnime omits budget fields while keeping collection metadata', () => {
   const summary = summarizeAnime({
     animeId: 'test-anime',

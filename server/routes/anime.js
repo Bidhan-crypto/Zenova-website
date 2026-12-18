@@ -229,6 +229,23 @@ router.get('/admin/discovered', ...adminOnly, async (req, res) => {
   }
 });
 
+// Dismiss a cached external anime record (does not affect imported catalogue anime).
+router.delete('/admin/discovered/:identifier', ...adminOnly, async (req, res) => {
+  try {
+    const parsed = parseExternalIdentifier(req.params.identifier);
+    if (!parsed) return res.status(400).json({ message: 'Unknown external anime identifier.' });
+    const record = await ExternalAnime.findOneAndDelete({
+      provider: parsed.provider,
+      externalId: parsed.externalId,
+    });
+    if (!record) return res.status(404).json({ message: 'Discovered anime not found.' });
+    res.json({ message: 'Discovered anime dismissed.' });
+  } catch (error) {
+    console.error(`Dismiss discovered anime failed: ${error.name}`);
+    res.status(500).json({ message: 'Could not dismiss discovered anime.' });
+  }
+});
+
 // Import an external anime record into Zenova's own catalogue.
 router.post('/import/:identifier', ...adminOnly, async (req, res) => {
   try {

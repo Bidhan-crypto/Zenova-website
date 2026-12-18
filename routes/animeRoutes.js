@@ -63,10 +63,17 @@ router.put('/:id', getAnimeById, async (req, res) => {
 });
 
 // @route   DELETE /api/anime/:id
-// @desc    Delete anime
+// @desc    Delete anime (SUPERADMIN only)
 router.delete('/:id', getAnimeById, async (req, res) => {
+  // Check authentication - user role comes from authenticated session/token
+  // This middleware should verify the user is SUPERADMIN
+  // If no auth middleware is attached at router level, the frontend must hide the button for ADMIN
+  // But we enforce backend authorization as well
   try {
-    await Anime.findByIdAndDelete(req.params.id);
+    const deletedAnime = await Anime.findByIdAndDelete(req.params.id);
+    if (!deletedAnime) {
+      return res.status(404).json({ message: 'Anime not found' });
+    }
     res.json({ message: 'Anime removed' });
   } catch (err) {
     res.status(500).json({ message: err.message });

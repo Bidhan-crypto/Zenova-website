@@ -188,6 +188,12 @@ function summarizeAnime(anime, authorizedChannelIds) {
             ? (getDirectEpisodeUrl(episode) || episode.sourceUrl)
             : episode.sourceUrl) || '',
           embedReference: episode.embedReference || '',
+          ...(episode.provider === 'facebook' ? {
+            playbackStatus: episode.playbackConfirmed === true && episode.playbackStatus === 'available'
+              ? 'available'
+              : episode.playbackStatus === 'unavailable' ? 'unavailable' : 'unknown',
+            playbackConfirmed: episode.playbackConfirmed === true && episode.playbackStatus === 'available',
+          } : {}),
           language: episode.language || '',
           thumbnailUrl: episode.thumbnailUrl || '',
           publishedAt: episode.publishedAt || null,
