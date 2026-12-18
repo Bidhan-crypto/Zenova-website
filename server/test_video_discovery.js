@@ -24,6 +24,7 @@ const {
   reprocessExistingVideo,
 } = require('./services/discovery');
 const Anime = require('./models/animeModel');
+const Episode = require('./models/episodeModel');
 const Video = require('./models/videoModel');
 const User = require('./models/userModel');
 const AuthorizedChannel = require('./models/authorizedChannelModel');
@@ -400,21 +401,32 @@ test('admin anime catalogue is mounted, paginated, and inaccessible to USER acco
     role: 'USER',
   };
   const animeRows = [
-    { animeId: 'draft-anime', publicationStatus: 'pending' },
-    { animeId: 'pending-anime', publicationStatus: 'pending' },
-    { animeId: 'published-anime', publicationStatus: 'published' },
+    { animeId: 'draft-anime', name: 'Naruto Shippuden', publicationStatus: 'pending' },
+    { animeId: 'pending-anime', name: 'One Piece', publicationStatus: 'pending' },
+    { animeId: 'published-anime', name: 'Bleach', publicationStatus: 'published' },
   ];
   let skipValue = 0;
   let limitValue = 100;
+  let findFilter = {};
   process.env.JWT_SECRET = 'test-jwt-secret';
   User.findById = () => ({ select: async () => selectedUser });
-  Anime.find = () => ({
+  Anime.find = (filter = {}) => {
+    findFilter = filter;
+    const matchingRows = filter.name?.$regex
+      ? animeRows.filter((anime) => new RegExp(filter.name.$regex, filter.name.$options).test(anime.name))
+      : animeRows;
+    return {
     sort() { return this; },
     skip(value) { skipValue = value; return this; },
     limit(value) { limitValue = value; return this; },
-    lean: async () => animeRows.slice(skipValue, skipValue + limitValue),
-  });
-  Anime.countDocuments = async () => animeRows.length;
+    lean: async () => matchingRows.slice(skipValue, skipValue + limitValue),
+    };
+  };
+  Anime.countDocuments = async (filter = {}) => (
+    filter.name?.$regex
+      ? animeRows.filter((anime) => new RegExp(filter.name.$regex, filter.name.$options).test(anime.name)).length
+      : animeRows.length
+  );
 
   const server = app.listen(0);
   try {
@@ -437,12 +449,119 @@ test('admin anime catalogue is mounted, paginated, and inaccessible to USER acco
     assert.equal(response.status, 200);
     assert.deepEqual(body.anime.map((anime) => anime.publicationStatus), ['pending', 'pending', 'published']);
     assert.equal(body.total, 3);
+    assert.equal(body.collectionTotal, 3);
     assert.equal(body.page, 1);
     assert.equal(body.pages, 1);
+
+    const searchResponse = await fetch(
+      `http://127.0.0.1:${server.address().port}/api/anime/admin/catalogue?limit=9000&q=ShIpP`,
+      { headers: { Authorization: `Bearer ${adminToken}` } },
+    );
+    const searchBody = await searchResponse.json();
+    assert.equal(searchResponse.status, 200);
+    assert.deepEqual(searchBody.anime.map((anime) => anime.name), ['Naruto Shippuden']);
+    assert.equal(searchBody.total, 1);
+    assert.equal(searchBody.collectionTotal, 3);
+    assert.deepEqual(findFilter, { name: { $regex: 'ShIpP', $options: 'i' } });
+    assert.equal(limitValue, 1000);
   } finally {
     User.findById = previousUserFindById;
     Anime.find = previousAnimeFind;
     Anime.countDocuments = previousAnimeCount;
+    if (previousSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previousSecret;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('only Superadmin can delete anime and its related episode and video records', async () => {
+  const previousSecret = process.env.JWT_SECRET;
+  const previousUserFindById = User.findById;
+  const previousAnimeFindOne = Anime.findOne;
+  const previousAnimeDeleteOne = Anime.deleteOne;
+  const previousEpisodeFind = Episode.find;
+  const previousEpisodeDeleteMany = Episode.deleteMany;
+  const previousVideoDeleteMany = Video.deleteMany;
+  const previousStartSession = mongoose.startSession;
+  let selectedUser = {
+    _id: 'admin-id',
+    username: 'test-admin',
+    email: 'admin@example.com',
+    role: 'ADMIN',
+  };
+  const anime = { _id: 'anime-object-id', animeId: 'test-anime' };
+  const episodeIds = ['episode-object-id'];
+  let videoFilter;
+  let episodeDeleteFilter;
+  let animeDeleteFilter;
+  let transactionOptions;
+  process.env.JWT_SECRET = 'test-jwt-secret';
+  User.findById = () => ({ select: async () => selectedUser });
+  Anime.findOne = () => ({
+    session: async () => anime,
+  });
+  Episode.find = () => ({
+    select() { return this; },
+    session() { return this; },
+    lean: async () => episodeIds.map((_id) => ({ _id })),
+  });
+  Video.deleteMany = async (filter, options) => {
+    videoFilter = filter;
+    transactionOptions = options;
+    return { deletedCount: 2 };
+  };
+  Episode.deleteMany = async (filter, options) => {
+    episodeDeleteFilter = filter;
+    assert.equal(options.session, transactionOptions.session);
+    return { deletedCount: 1 };
+  };
+  Anime.deleteOne = async (filter, options) => {
+    animeDeleteFilter = filter;
+    assert.equal(options.session, transactionOptions.session);
+    return { deletedCount: 1 };
+  };
+  mongoose.startSession = async () => ({
+    withTransaction: async (callback) => callback(),
+    endSession: async () => {},
+  });
+
+  const server = app.listen(0);
+  try {
+    await new Promise((resolve) => server.once('listening', resolve));
+    const url = `http://127.0.0.1:${server.address().port}/api/anime/test-anime`;
+    const adminToken = jwt.sign({ id: 'admin-id' }, process.env.JWT_SECRET, { expiresIn: '1m' });
+    const denied = await fetch(url, { method: 'DELETE', headers: { Authorization: `Bearer ${adminToken}` } });
+    assert.equal(denied.status, 403);
+
+    selectedUser = {
+      _id: 'superadmin-id',
+      username: 'test-superadmin',
+      email: 'hellobidhan3@gmail.com',
+      role: 'SUPERADMIN',
+    };
+    const superadminToken = jwt.sign({ id: 'superadmin-id' }, process.env.JWT_SECRET, { expiresIn: '1m' });
+    const response = await fetch(url, { method: 'DELETE', headers: { Authorization: `Bearer ${superadminToken}` } });
+    const body = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.equal(body.message, 'Anime deleted successfully.');
+    assert.deepEqual(videoFilter, {
+      $or: [
+        { animeId: anime._id },
+        { episodeId: { $in: episodeIds } },
+      ],
+    });
+    assert.deepEqual(episodeDeleteFilter, { animeId: anime._id });
+    assert.deepEqual(animeDeleteFilter, { _id: anime._id });
+    assert.ok(transactionOptions);
+  } finally {
+    User.findById = previousUserFindById;
+    Anime.findOne = previousAnimeFindOne;
+    Anime.deleteOne = previousAnimeDeleteOne;
+    Episode.find = previousEpisodeFind;
+    Episode.deleteMany = previousEpisodeDeleteMany;
+    Video.deleteMany = previousVideoDeleteMany;
+    mongoose.startSession = previousStartSession;
     if (previousSecret === undefined) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = previousSecret;
     await new Promise((resolve) => server.close(resolve));

@@ -1,5 +1,8 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const Anime = require('../models/animeModel');
+const Episode = require('../models/episodeModel');
+const Video = require('../models/videoModel');
 const auth = require('../middleware/auth');
 const { authorizeRoles } = require('../middleware/auth');
 const ExternalAnime = require('../models/externalAnimeModel');
@@ -32,7 +35,7 @@ const {
 
 const router = express.Router();
 const adminOnly = [auth, authorizeRoles('ADMIN', 'SUPERADMIN')];
-const superadminOnly = authorizeRoles('SUPERADMIN');
+const superadminOnly = [auth, authorizeRoles('SUPERADMIN')];
 
 function parsePageValue(value, fallback, maximum) {
   const parsed = Number.parseInt(value, 10);
@@ -138,8 +141,12 @@ router.get('/search/:query', async (req, res) => {
     const limit = parsePageValue(req.query.limit, 20, 100);
     const channelIds = await getAuthorizedChannelIds();
     // Search the same published, playable collection used by Browse and Home.
-    // Match any catalogue title variant before consulting external providers.
-    const titleMatch = { $regex: escapeRegex(query), $options: 'i' };
+    // Escaped tokens separated by any punctuation/spacing match equivalent
+    // formatting (for example, "rent a girlfriend" and "Rent-a-Girlfriend").
+    const terms = query.trim().split(/[\\s\\p{P}\\p{S}]+/u).filter(Boolean);
+    if (!terms.length) return res.json({ anime: [], total: 0, page, pages: 1, external: [], externalTotal: 0 });
+    const normalizedPattern = terms.map(escapeRegex).join('[\\\\s\\\\p{P}\\\\p{S}]*');
+    const titleMatch = { $regex: normalizedPattern, $options: 'i' };
     const filter = {
       $and: [
         getPublishedAnimeFilter(channelIds),
@@ -150,8 +157,6 @@ router.get('/search/:query', async (req, res) => {
             { romajiTitle: titleMatch },
             { japaneseTitle: titleMatch },
             { alternativeTitles: titleMatch },
-            { description: titleMatch },
-            { genres: titleMatch },
           ],
         },
       ],
@@ -204,16 +209,21 @@ router.get('/search/:query', async (req, res) => {
 router.get('/admin/catalogue', ...adminOnly, async (req, res) => {
   try {
     const page = parsePageValue(req.query.page, 1);
-    const limit = parsePageValue(req.query.limit, 100, 100);
+    const limit = parsePageValue(req.query.limit, 100, 1000);
+    const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+    const filter = query
+      ? { name: { $regex: escapeRegex(query), $options: 'i' } }
+      : {};
     const [anime, total] = await Promise.all([
-      Anime.find()
+      Anime.find(filter)
         .sort({ updatedAt: -1, name: 1 })
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),
-      Anime.countDocuments(),
+      Anime.countDocuments(filter),
     ]);
-    res.json({ anime, total, page, pages: Math.ceil(total / limit) });
+    const collectionTotal = query ? await Anime.countDocuments() : total;
+    res.json({ anime, total, collectionTotal, page, pages: Math.ceil(total / limit) });
   } catch (error) {
     console.error(`Admin anime catalogue failed: ${error.name}`);
     res.status(500).json({ message: 'Could not load the admin anime catalogue.' });
@@ -603,6 +613,13 @@ router.put('/:animeId', ...adminOnly, async (req, res) => {
     if (Object.prototype.hasOwnProperty.call(update, 'posterUrl')) {
       update.posterUrl = String(update.posterUrl || '').trim();
       if (update.posterUrl !== (existing.posterUrl || '')) {
+        if (update.posterUrl) {
+          let parsed;
+          try { parsed = new URL(update.posterUrl); } catch { parsed = null; }
+          if (!parsed || parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+            return res.status(400).json({ message: 'Poster URL must be a valid https URL.' });
+          }
+        }
         update.posterSource = update.posterUrl ? 'manual' : '';
         update.posterLastUpdated = update.posterUrl ? new Date() : null;
         update.posterLookupAttemptedAt = null;
@@ -620,7 +637,9 @@ router.put('/:animeId', ...adminOnly, async (req, res) => {
       { returnDocument: 'after', runValidators: true }
     );
     if (!anime) return res.status(404).json({ message: 'Anime not found.' });
-    if (needsPoster(anime)) await getAnimePoster(anime);
+    if (!Object.prototype.hasOwnProperty.call(update, 'posterUrl') && needsPoster(anime)) {
+      await getAnimePoster(anime);
+    }
     res.json({ message: 'Anime updated successfully.', anime });
   } catch (error) {
     if (error.name === 'ValidationError') return res.status(400).json({ message: error.message });
@@ -799,9 +818,64 @@ router.patch('/:animeId/poster', ...adminOnly, async (req, res) => {
   }
 });
 
-router.delete('/:animeId', superadminOnly, async (req, res) => {
+function isTransactionUnsupported(error) {
+  const message = String(error?.message || '');
+  return error?.code === 20
+    || error?.codeName === 'IllegalOperation'
+    || /Transaction numbers are only allowed|transactions are not supported|does not support transactions/i.test(message);
+}
+
+function relatedVideoFilter(animeObjectId, episodeIds) {
+  return {
+    $or: [
+      { animeId: animeObjectId },
+      { episodeId: { $in: episodeIds } },
+    ],
+  };
+}
+
+async function deleteAnimeAndRelations(animeId) {
+  let session;
   try {
-    const anime = await Anime.findOneAndDelete({ animeId: req.params.animeId });
+    session = await mongoose.startSession();
+    let deletedAnime = null;
+    await session.withTransaction(async () => {
+      const anime = await Anime.findOne({ animeId }).session(session);
+      if (!anime) return;
+      const episodes = await Episode.find({ animeId: anime._id })
+        .select('_id')
+        .session(session)
+        .lean();
+      const episodeIds = episodes.map((episode) => episode._id);
+      await Video.deleteMany(relatedVideoFilter(anime._id, episodeIds), { session });
+      await Episode.deleteMany({ animeId: anime._id }, { session });
+      const deletion = await Anime.deleteOne({ _id: anime._id }, { session });
+      if (!deletion.deletedCount) {
+        const error = new Error('Anime was removed before its related records could be deleted.');
+        error.code = 'ANIME_DELETE_RACE';
+        throw error;
+      }
+      deletedAnime = anime;
+    });
+    return deletedAnime;
+  } catch (error) {
+    if (!isTransactionUnsupported(error)) throw error;
+
+    const anime = await Anime.findOne({ animeId });
+    if (!anime) return null;
+    const episodes = await Episode.find({ animeId: anime._id }).select('_id').lean();
+    await Video.deleteMany(relatedVideoFilter(anime._id, episodes.map((episode) => episode._id)));
+    await Episode.deleteMany({ animeId: anime._id });
+    const deletion = await Anime.deleteOne({ _id: anime._id });
+    return deletion.deletedCount ? anime : null;
+  } finally {
+    if (session) await session.endSession();
+  }
+}
+
+router.delete('/:animeId', ...superadminOnly, async (req, res) => {
+  try {
+    const anime = await deleteAnimeAndRelations(req.params.animeId);
     if (!anime) return res.status(404).json({ message: 'Anime not found.' });
     res.json({ message: 'Anime deleted successfully.' });
   } catch (error) {
